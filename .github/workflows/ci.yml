@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python test dependencies
+        run: python3 -m pip install --disable-pip-version-check --index-url https://pypi.org/simple --requirement scripts/requirements-test.txt
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build and test
+        run: npm test
+
+      - name: Verify package contents with npm pack dry run
+        run: |
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+
+            const output = execFileSync("npm", ["pack", "--dry-run", "--json"], {
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "inherit"],
+            });
+            const [result] = JSON.parse(output);
+            const entries = result.files.map(file => `package/${file.path}`);
+            if (!entries.includes("package/package.json")) {
+              throw new Error("Packed tarball is missing package/package.json");
+            }
+            if (!entries.some(entry => entry.startsWith("package/dist/"))) {
+              throw new Error("Packed tarball is missing package/dist/");
+            }
+            const standardFiles = new Set(["package/package.json", "package/README.md", "package/LICENSE"]);
+            const unexpected = entries.filter(entry => !standardFiles.has(entry) && !entry.startsWith("package/dist/"));
+            if (unexpected.length) {
+              throw new Error(`Unexpected package entries: ${unexpected.join(", ")}`);
+            }
+            console.log(`Verified ${entries.length} package entries with npm pack --dry-run`);
+          '
+
+  service-parity:
+    name: Service parity (800247d3)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout plugin
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Checkout paired Data MCP service
+        uses: actions/checkout@v4
+        with:
+          repository: yousay123/agent-data-mcp
+          ref: 800247d345c4ca184509b1af68c32077e77ce3ff
+          path: service
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: plugin/package-lock.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install plugin and fixed-service dependencies
+        working-directory: plugin
+        run: |
+          python3 -m pip install --disable-pip-version-check --index-url https://pypi.org/simple --requirement scripts/requirements-test.txt
+          python3 -m pip install --disable-pip-version-check --index-url https://pypi.org/simple ../service
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Run service masking, identifier, and workbook parity tests
+        working-directory: plugin
+        env:
+          DATA_MCP_SERVICE_SOURCE_ROOT: ${{ github.workspace }}/service
+          DATA_MCP_TEST_ISOLATED: '1'
+        run: |
+          node scripts/test-validation-diagnostics.mjs
+          node scripts/test-query-excel-export.mjs

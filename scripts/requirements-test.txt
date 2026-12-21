@@ -1,0 +1,2 @@
+# Offline synthetic Excel verification; no production npm/runtime dependency.
+openpyxl==3.1.5
