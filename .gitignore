@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+release-assets/
+*.tgz
+*.tgz.sha512
+npm-debug.log*
+__pycache__/
+*.py[cod]
+.DS_Store
