@@ -38,7 +38,7 @@ const GUIDANCE = {
   },
   datasource_error: {
     message: '只读预检收到 HTTP 错误，具体原因未确定',
-    suggested_action: '联系维护方按预检请求标识核对 CK 或代理日志，勿原样连续重试',
+    suggested_action: '联系维护方按预检请求标识核对数据源或代理日志，勿原样连续重试',
   },
   datasource_unreachable: {
     message: '只读预检连接失败',
@@ -87,7 +87,7 @@ export function validationExceptionGuidance(issue) {
   }
   const identity = [diagnostics.ck_error_code, diagnostics.ck_error_name]
     .filter(value => value !== undefined).join(' / ');
-  if (identity) result.message += `（CK ${identity}）`;
+  if (identity) result.message += `（数据源错误 ${identity}）`;
   if (diagnostics.probe_query_id) result.suggested_action += `；预检请求：${diagnostics.probe_query_id}`;
   return result;
 }

@@ -4,13 +4,12 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { request } from 'node:http';
 import { isAbsolute } from 'node:path';
 import { compatibleEnv, defaultSocketPath, ENV_FILE, RUNTIME_HOME, resolveEnvFile, runtimeApiExecutable } from '../compat-config.js';
+import { hasSensitiveProcessEnv } from '../process-env-security.js';
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const DEFAULT_KILL_GRACE_MS = 8_000;
 const HEALTH_POLL_MS = 100;
-const SENSITIVE_PROCESS_ENV_KEYS = new Set([
-  'DATA_MCP_INTERNAL_AUTH_TOKEN',
-]);
+const SENSITIVE_PROCESS_ENV_KEYS = ['DATA_MCP_INTERNAL_AUTH_TOKEN'];
 const API_CHILD_ENV_ALLOWLIST = new Set([
   'HOME',
   'USER',
@@ -29,7 +28,7 @@ const API_CHILD_ENV_ALLOWLIST = new Set([
 ]);
 
 export function assertNoSensitiveProcessEnv(env) {
-  if ([...SENSITIVE_PROCESS_ENV_KEYS].some(key => Object.hasOwn(env, key))) {
+  if (hasSensitiveProcessEnv(env, SENSITIVE_PROCESS_ENV_KEYS)) {
     throw new Error(
       'Data MCP service runner refuses secrets in its process environment; '
       + 'use DATA_MCP_ENV_FILE',

@@ -7,8 +7,8 @@ receives and processes the query result.
 1. The calling Agent confirms metrics, time range, filters, grouping, units and
    timezone, then generates SQL. The calling CLI is not restricted to Codex.
 2. Data MCP validates permissions and read-only policy and executes the approved
-   plan. Result context and schema stay bound to that plan. ClickHouse JSON
-   transport quotes Decimal and 64-bit integers; the Python service also preserves
+   plan. Result context and schema stay bound to that plan. The paired service JSON transport
+   preserves supported exact Decimal and 64-bit integer values as strings; the Python service also preserves
    unquoted float tokens defensively, avoiding early numeric rounding.
 3. In single mode the calling model receives the bounded validated result and
    uses its own ordinary tools to analyze it and produce the requested outputs.

@@ -356,7 +356,7 @@ function resultEnvelope(result, resultContext) {
   return {
     manifest: {
       schema_version: 1,
-      datasource: typeof result.datasource === 'string' ? result.datasource : 'clickhouse',
+      datasource: typeof result.datasource === 'string' && result.datasource ? result.datasource : context.datasource,
       columns: (Array.isArray(result.columns) ? result.columns : columns).map(column => (
         typeof column === 'string' ? { name: column } : column
       )),

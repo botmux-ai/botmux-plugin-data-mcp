@@ -329,7 +329,7 @@ async function serverOverlap() {
   fs.mkdirSync(attachments, { mode: 0o700 });
   Object.assign(env, {
     BOTMUX_PLUGIN_HOME: test.input.pluginHome, BOTMUX_SESSION_ID: test.input.sessionId,
-    DATA_MCP_MODEL_MODE: 'single', DATA_MCP_SERVICE_SOCKET_PATH: 'disabled',
+    DATA_MCP_ENABLED_DATASOURCES: 'clickhouse', DATA_MCP_MODEL_MODE: 'single', DATA_MCP_SERVICE_SOCKET_PATH: 'disabled',
     DATA_MCP_SERVICE_BASE_URL: `http://127.0.0.1:${service.address().port}`,
     DATA_MCP_EXPORT_OUTBOX_DIR: test.input.exportRoot, DATA_MCP_EXPORT_AGENT_ATTACHMENTS_DIR: attachments,
     DATA_MCP_ENV_FILE: envFile,

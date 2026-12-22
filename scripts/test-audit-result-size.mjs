@@ -104,7 +104,7 @@ function start(mode) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('DATA_MCP_')) delete env[key];
   const home = join(root, `home-${mode}`); mkdirSync(home);
-  Object.assign(env, { BOTMUX_PLUGIN_HOME: home, BOTMUX_SESSION_ID: `sample_size_${mode}`, DATA_MCP_ENV_FILE: host,
+  Object.assign(env, { BOTMUX_PLUGIN_HOME: home, BOTMUX_SESSION_ID: `sample_size_${mode}`, DATA_MCP_ENABLED_DATASOURCES: 'clickhouse', DATA_MCP_ENV_FILE: host,
     DATA_MCP_SERVICE_SOCKET_PATH: 'disabled', DATA_MCP_MODEL_MODE: mode });
   if (mode === 'dual') env.DATA_MCP_RESULT_DELIVERY_READ_POLICY = 'receipt-only';
   const child = spawn(process.execPath, [join(pluginRoot, 'dist/mcp/server.js')], { cwd: pluginRoot, env, stdio: ['pipe', 'pipe', 'pipe'] });

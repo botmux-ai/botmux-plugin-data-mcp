@@ -126,7 +126,7 @@ const caller={requestUserOpenId:'ou_modes',requestUserUnionId:'on_modes',request
 const children=[];
 function start(mode, extraEnv = {}){
  const env=fake.env();for(const k of Object.keys(env))if(k.startsWith('DATA_MCP_')||k==='DATA_MCP_ENV_FILE')delete env[k];
- Object.assign(env,{BOTMUX_SESSION_ID:`mode_${mode??'default'}`,BOTMUX_PLUGIN_HOME:join(root,`home_${mode??'default'}`),DATA_MCP_ENV_FILE:host,DATA_MCP_SERVICE_SOCKET_PATH:'disabled',DATA_MCP_VALIDATE_SQL_ENDPOINT:`${base}/validate`,DATA_MCP_RUN_QUERY_ENDPOINT:`${base}/run`,FAKE_BOTMUX_LOG:join(root,'sends.jsonl')});
+ Object.assign(env,{BOTMUX_SESSION_ID:`mode_${mode??'default'}`,BOTMUX_PLUGIN_HOME:join(root,`home_${mode??'default'}`),DATA_MCP_ENABLED_DATASOURCES:'clickhouse',DATA_MCP_ENV_FILE:host,DATA_MCP_SERVICE_SOCKET_PATH:'disabled',DATA_MCP_VALIDATE_SQL_ENDPOINT:`${base}/validate`,DATA_MCP_RUN_QUERY_ENDPOINT:`${base}/run`,FAKE_BOTMUX_LOG:join(root,'sends.jsonl')});
  if(mode!==undefined)env.DATA_MCP_MODEL_MODE=mode;
  Object.assign(env, extraEnv);
  const child=spawn(process.execPath,[process.env.DATA_MCP_TEST_SERVER_ENTRY||join(pluginRoot,'dist/mcp/server.js')],{cwd:pluginRoot,env,stdio:['pipe','pipe','pipe']});children.push(child);
@@ -357,7 +357,36 @@ try{
   }
  } finally { lookupResponse=previousLookup; }
  await required.close();
- const lookup=start('dual',{DATA_MCP_ENABLED_DATASOURCES:'clickhouse,dlc'});
+ const lookup=start('dual',{DATA_MCP_ENABLED_DATASOURCES:'dlc,sample-warehouse'});
+ const lookupTools=(await lookup.rpc('tools/list')).result.tools;
+ const lookupDefault=lookupTools.find(tool=>tool.name==='validate_sql_for_user').inputSchema.properties.datasource.default;
+ assert.equal(lookupDefault,'dlc');
+ const lookupSql='SELECT synthetic_value FROM synthetic.events';
+ const defaultValidation=payload(await lookup.call('validate_sql_for_user',{sql:lookupSql}));
+ assert.equal(requests.at(-1).datasource,lookupDefault);
+ assert.equal(defaultValidation.datasource,lookupDefault);
+ const explicitValidation=payload(await lookup.call('validate_sql_for_user',{sql:lookupSql,datasource:'sample-warehouse'}));
+ assert.equal(requests.at(-1).datasource,'sample-warehouse');
+ assert.equal(explicitValidation.datasource,'sample-warehouse');
+ permissionResponse={...configuredPermission,datasource:'sample-warehouse'};
+ assert.deepEqual(payload(await lookup.call(permissionTool,permissionArgs,capable)),permissionResponse);
+ assert.equal(requests.at(-1).datasource,'sample-warehouse');
+ const beforeUnsupported=requests.length;
+ await lookup.call('validate_sql_for_user',{sql:lookupSql,datasource:'sample-disabled'},capable);
+ assert.equal(requests.length,beforeUnsupported,'unconfigured data source must never reach the service');
+ const disabledSource=payload(await lookup.call('validate_sql_for_user',{sql:lookupSql,datasource:'sample-disabled'}));
+ assert.equal(disabledSource.issues[0].code,'unsupported_datasource');
+ assert.equal(requests.length,beforeUnsupported);
+ const singleSource=start('single',{DATA_MCP_ENABLED_DATASOURCES:'sample-warehouse'});
+ const disabledRun=payload(await singleSource.call('run_query_for_user',{sql:lookupSql,datasource:'sample-disabled',query_plan_id:'qplan_modes'}));
+ assert.equal(disabledRun.issues[0].code,'unsupported_datasource');
+ assert.equal(requests.length,beforeUnsupported);
+ await singleSource.close();
+ const liveOnly=start('dual',{DATA_MCP_ENABLED_DATASOURCES:'dlc'});
+ assert(!(await liveOnly.rpc('tools/list')).result.tools.some(tool=>tool.name===permissionTool));
+ assert((await liveOnly.call(permissionTool,permissionArgs,capable)).error.message.includes('unknown_tool'));
+ assert.equal(requests.length,beforeUnsupported);
+ await liveOnly.close();
  const beforeLookupRuns=runs,beforeLookupModels=models;
  for(const [name,args] of [
   ['search_dlc_tables_for_user',{query:'synthetic',limit:1}],

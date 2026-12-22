@@ -29,7 +29,7 @@ await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (key.startsWith('DATA_MCP_') || key === 'DATA_MCP_ENV_FILE') delete env[key];
 Object.assign(env, { BOTMUX_SESSION_ID: 'synthetic_refresh_session', BOTMUX_PLUGIN_HOME: root,
-  DATA_MCP_MODEL_MODE: 'dual', DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only',
+  DATA_MCP_ENABLED_DATASOURCES: 'clickhouse', DATA_MCP_MODEL_MODE: 'dual', DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only',
   DATA_MCP_SERVICE_SOCKET_PATH: 'disabled',
   DATA_MCP_SERVICE_BASE_URL: `http://127.0.0.1:${service.address().port}` });
 const child = spawn(process.execPath, [process.env.DATA_MCP_TEST_SERVER_ENTRY || join(pluginRoot, 'dist/mcp/server.js')],

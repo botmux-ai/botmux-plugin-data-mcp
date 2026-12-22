@@ -1,4 +1,5 @@
 import { defaultSocketPath, resolveEnvFile } from '../compat-config.js';
+import { hasSensitiveProcessEnv } from '../process-env-security.js';
 import { safeChartStyleAudit } from '../result-agent/chart-styles.js';
 import { safeClaudeProtocolAudit } from '../result-agent/claude-protocol-audit.js';
 import { startTaskDiagnosticCleanup } from '../result-agent/task-diagnostics.js';
@@ -58,7 +59,7 @@ let packageVersionCache;
 const modelEgressContext = new AsyncLocalStorage();
 
 function assertNoSensitiveProcessEnv(env = process.env) {
-  if (SENSITIVE_PROCESS_ENV_KEYS.some(key => Object.hasOwn(env, key))) {
+  if (hasSensitiveProcessEnv(env, SENSITIVE_PROCESS_ENV_KEYS)) {
     throw new Error(
       'Data MCP plugin refuses secrets in its process environment; '
       + 'use DATA_MCP_ENV_FILE',
@@ -276,6 +277,9 @@ function hostOnlyConfigValue(name) {
   return typeof fromHostFile === 'string' && fromHostFile ? fromHostFile : undefined;
 }
 
+// Refuse a missing or malformed configuration before serving any MCP requests.
+enabledDatasourceIds();
+
 if (configValue('DATA_MCP_RESULT_MODEL_TEST_EXCEPTION')) {
   console.error('[data-mcp] WARN test-only result model endpoint exception is configured');
 }
@@ -316,16 +320,25 @@ const hostRuntimeConfig = Object.freeze({
 if(nonBlankProcessEnv('BOTMUX_PLUGIN_HOME')) startTaskDiagnosticCleanup({pluginHome:nonBlankProcessEnv('BOTMUX_PLUGIN_HOME'),runtimeConfig:hostRuntimeConfig,numericVerification:false});
 
 function enabledDatasourceIds() {
-  const configured = configValue('DATA_MCP_ENABLED_DATASOURCES') || 'clickhouse';
-  const values = configured
-    .split(',')
-    .map((value) => value.trim().toLowerCase())
-    .filter((value) => /^[a-z0-9][a-z0-9-]*$/.test(value));
-  return [...new Set(values.length ? values : ['clickhouse'])];
+  const configured = configValue('DATA_MCP_ENABLED_DATASOURCES');
+  if (!configured?.trim()) {
+    throw new Error('DATA_MCP_ENABLED_DATASOURCES is required; configure the datasource identifiers supported by the paired service');
+  }
+  const values = configured.split(',').map(value => value.trim().toLowerCase());
+  if (values.some(value => !/^[a-z0-9][a-z0-9-]*$/.test(value))) {
+    throw new Error('DATA_MCP_ENABLED_DATASOURCES must be a comma-separated list of valid datasource identifiers');
+  }
+  return [...new Set(values)];
 }
 
-function defaultDatasourceId(datasourceIds) {
-  return datasourceIds.find(value => value !== 'dlc') ?? datasourceIds[0];
+function requestedDatasourceId(value, datasourceIds) {
+  return typeof value === 'string' && value.trim() ? value.trim() : datasourceIds[0];
+}
+
+function permissionMetadataDatasourceId(datasourceIds) {
+  // The dedicated permission-metadata endpoint currently supports the non-dlc
+  // source. Replace this routing exception when the service advertises source capabilities.
+  return datasourceIds.find(value => value !== 'dlc');
 }
 function nonBlankProcessEnv(name) {
   // Security boundary: query-plan context must come from the host-owned child
@@ -518,7 +531,7 @@ function collapsedValidationDetail(caller) {
 // These service issue classes can contain raw parser/driver exceptions. Keep
 // actionable fixed guidance, while preserving controlled table/partition
 // diagnostics such as missing_partition_filter and unknown_table.
-function sanitizeValidationResult(body, sql, includeMaskedMessage = false) {
+function sanitizeValidationResult(body, sql, datasource, includeMaskedMessage = false) {
   if (!body || body.status !== 'success') {
     const sourceIssues = Array.isArray(body?.issues) ? body.issues : [];
     const issues = sourceIssues.slice(0, 20).flatMap(issue => {
@@ -555,7 +568,7 @@ function sanitizeValidationResult(body, sql, includeMaskedMessage = false) {
   }
   const result = {
     status: 'success',
-    datasource: typeof body.datasource === 'string' ? body.datasource : defaultDatasourceId(enabledDatasourceIds()),
+    datasource: typeof body.datasource === 'string' ? body.datasource : datasource,
     tables: Array.isArray(body.tables) ? body.tables.filter(value => typeof value === 'string') : [],
     columns: Array.isArray(body.columns) ? body.columns.filter(value => typeof value === 'string') : [],
   };
@@ -977,10 +990,10 @@ function deterministicResultAgentFailure(result, args, errorCode) {
   };
 }
 
-function storableQueryResult(result) {
+function storableQueryResult(result, datasource) {
   return {
     status: 'success',
-    datasource: typeof result.datasource === 'string' ? result.datasource : defaultDatasourceId(enabledDatasourceIds()),
+    datasource: typeof result.datasource === 'string' ? result.datasource : datasource,
     columns: Array.isArray(result.columns) ? result.columns : [],
     rows: Array.isArray(result.rows) ? result.rows : Array.isArray(result.data) ? result.data : [],
     row_count: Number.isSafeInteger(result.row_count) ? result.row_count : 0,
@@ -1001,13 +1014,14 @@ function storableQueryResult(result) {
 }
 
 function storedPayload(args, result) {
+  const datasource = requestedDatasourceId(args.datasource, enabledDatasourceIds());
   return {
     query: {
       sql: args.sql,
-      datasource: typeof args.datasource === 'string' ? args.datasource : defaultDatasourceId(enabledDatasourceIds()),
+      datasource,
       ...(args.result_requirements ? {result_requirements:normalizeResultRequirements(args.result_requirements)} : {}),
     },
-    result: result ? storableQueryResult(result) : null,
+    result: result ? storableQueryResult(result, datasource) : null,
   };
 }
 
@@ -1629,9 +1643,7 @@ async function callDataMcpService(kind, caller, args, runtimeConfig) {
   }
 
   const enabledDatasources = enabledDatasourceIds();
-  const datasource = typeof args.datasource === 'string' && args.datasource.trim()
-    ? args.datasource.trim()
-    : enabledDatasources[0];
+  const datasource = requestedDatasourceId(args.datasource, enabledDatasources);
   if (!enabledDatasources.includes(datasource)) {
     return {
       status: 'validation_error',
@@ -1736,7 +1748,7 @@ async function callDataMcpService(kind, caller, args, runtimeConfig) {
   if (kind === 'validate') {
     return isTrustedHumanOrSchedule(caller)
       ? (modelEgressContext.getStore()?.protected && body?.status !== 'success'
-        ? validationFailureReceipt(body, caller) : sanitizeValidationResult(body, args.sql, dataMcpModelMode() === 'single'))
+        ? validationFailureReceipt(body, caller) : sanitizeValidationResult(body, args.sql, datasource, dataMcpModelMode() === 'single'))
       : redactSchemaDetailsForUntrustedCaller(body, caller);
   }
   return body;
@@ -1977,13 +1989,14 @@ async function handleToolCall(request) {
   }
 
   if (name === 'run_ck_permission_metadata_for_user') {
-    if (!modelEgressContext.getStore()?.protected) {
+    const datasource = permissionMetadataDatasourceId(enabledDatasourceIds());
+    if (!modelEgressContext.getStore()?.protected || !datasource) {
       error(request.id, -32602, `unknown_tool:${String(name)}`);
       return;
     }
     const args = argsFrom(request);
     ok(request.id, jsonTool(await callDataMcpService('permissionMetadata', caller, {
-      sql: args.sql, query_plan_id: args.query_plan_id, datasource: defaultDatasourceId(enabledDatasourceIds()),
+      sql: args.sql, query_plan_id: args.query_plan_id, datasource,
     }, runtimeConfig)));
     return;
   }
@@ -2075,7 +2088,7 @@ async function handleToolCall(request) {
 
 function toolSchemas() {
   const datasourceIds = enabledDatasourceIds();
-  const defaultDatasource = defaultDatasourceId(datasourceIds);
+  const defaultDatasource = datasourceIds[0];
   const requestedOutputsDescription = 'Only include chart when the user explicitly requests charts in their own words; do not add chart on your own.';
   const confirmedScope = 'Resolve the user\'s source, metric definition, business date/timezone, grain, status, units and coverage before this call. If candidates still have materially different meanings, stop and ask the user to resolve them; search ranking, priority and successful SQL validation do not confirm business correctness. Reuse an already confirmed plan. Asking why another table was not used requests an explanation, not permission to switch source/date meaning and rerun. ';
   const tools = [
@@ -2130,7 +2143,7 @@ function toolSchemas() {
     },
     {
       name: 'run_ck_permission_metadata_for_user',
-      description: 'For protected dual-model ClickHouse only. Use validate_sql_for_user with the configured ClickHouse datasource first and pass its plan ID and the same SQL. The service can return read-only system.users allowlisted columns, system.tables existence metadata for explicit database/table names, or an administrator-configured mapping lookup. For configured mapping lookups select explicit approved columns from one fully qualified table, with only the approved key column IN a bounded list of literals. The service applies any configured latest partition itself and decides admissibility with trusted caller identity. Any other query must use deliver_query_result_for_user.',
+      description: 'For protected dual-model permission metadata on the data source supported by this dedicated endpoint (currently the first configured source other than dlc). Validate against that same source first and pass its plan ID and the same SQL. The service can return read-only system.users allowlisted columns, system.tables existence metadata for explicit database/table names, or an administrator-configured mapping lookup. For configured mapping lookups select explicit approved columns from one fully qualified table, with only the approved key column IN a bounded list of literals. The service applies any configured latest partition itself and decides admissibility with trusted caller identity. Any other query must use deliver_query_result_for_user.',
       inputSchema: {
         type: 'object',
         properties: { sql: { type: 'string' }, query_plan_id: { type: 'string' } },
@@ -2228,7 +2241,7 @@ function toolSchemas() {
     },
     {
       name: 'search_metadata_snapshot',
-      description: 'ClickHouse discovery only: search the verified signed local metadata snapshot for candidate tables, fields, partitions, and metric definitions. Results are candidates, not a confirmed business source. requires_confirmation=true means multiple selectable table families tie in priority, query coverage and field relevance, or sibling field definitions conflict; equivalent siblings with known source/backend/database identity count as one choice without claiming business approval, counted before limit; candidate_tables gives up to ten summaries and candidate_tables_truncated discloses an incomplete summary: reconcile metric, business date, grain, units and coverage, and ask the user to resolve remaining ambiguity before SQL. Ranking first or returning a single candidate never proves business correctness or user approval; reuse an already confirmed plan without redundant confirmation. Never call this tool for an explicit DLC request with a fully qualified table; use validate_sql_for_user with datasource=dlc so the service performs live DLC metadata and permission checks. Never falls back to online metadata.',
+      description: 'For a data source backed by the signed metadata snapshot: search the verified signed local metadata snapshot for candidate tables, fields, partitions, and metric definitions. Results are candidates, not a confirmed business source. requires_confirmation=true means multiple selectable table families tie in priority, query coverage and field relevance, or sibling field definitions conflict; equivalent siblings with known source/backend/database identity count as one choice without claiming business approval, counted before limit; candidate_tables gives up to ten summaries and candidate_tables_truncated discloses an incomplete summary: reconcile metric, business date, grain, units and coverage, and ask the user to resolve remaining ambiguity before SQL. Ranking first or returning a single candidate never proves business correctness or user approval; reuse an already confirmed plan without redundant confirmation. For the selected data source dlc, use its live discovery workflow instead; with a fully qualified table call validate_sql_for_user with datasource=dlc so the service performs live metadata and permission checks. Never falls back to online metadata.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2242,13 +2255,13 @@ function toolSchemas() {
     },
     {
       name: 'search_dlc_tables_for_user',
-      description: 'DLC-only live table discovery under the trusted caller identity. Call only when the current user request explicitly names DLC/WeData or is a clear continuation of an already confirmed DLC query. If the current request does not name a source, default to ClickHouse and use search_metadata_snapshot instead; never infer DLC from an earlier query or test. For an explicit DLC request, call this before generating SQL when the user has not supplied a verified database.table, or after DLC validation reports a metadata lookup failure. Never invent or fuzzy-rewrite a table name: use only authoritative candidates returned here; when requires_confirmation=true, ask the user to choose before validating SQL.',
+      description: 'Live table discovery under the trusted caller identity for the selected datasource=dlc. Select the first configured data source by default, or the explicitly requested enabled source or the confirmed source of a continuing query. When dlc is selected, call this before generating SQL if no verified database.table was supplied, or after live validation reports a metadata lookup failure. Never invent or fuzzy-rewrite a table name: use only authoritative candidates returned here; when requires_confirmation=true, ask the user to choose before validating SQL.',
       inputSchema: {
         type: 'object',
         properties: {
           query: {
             type: 'string', minLength: 1, maxLength: 500,
-            description: 'Business phrase, metric, or suspected DLC table name from the user request.',
+            description: 'Business phrase, metric, or suspected table name for the selected data source.',
           },
           limit: { type: 'integer', minimum: 1, maximum: 20, default: 5 },
         },
@@ -2263,7 +2276,7 @@ function toolSchemas() {
     },
     {
       name: 'inspect_ck_subjects_by_table',
-      description: 'List effective direct and inherited SELECT holders for explicit ClickHouse tables. Check returned scope. When cluster nodes are identical, results contains the common records and node_results_omitted points to results. Fixed template. Never accepts SQL.',
+      description: 'List effective direct and inherited SELECT holders for explicit tables in the permission-audit data source. Check returned scope. When cluster nodes are identical, results contains the common records and node_results_omitted points to results. Fixed template. Never accepts SQL.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2278,7 +2291,7 @@ function toolSchemas() {
     },
     {
       name: 'inspect_ck_resources_by_subject',
-      description: 'List direct and inherited ClickHouse resources for explicit accounts or roles. A configured cluster reports resource_metadata_anomalies. When results_omitted=see_node_results, read the representative node_results records and identical_nodes for coverage. single_endpoint cannot prove cluster-wide absence. Fixed template. Never accepts SQL.',
+      description: 'List direct and inherited resources in the permission-audit data source for explicit accounts or roles. A configured cluster reports resource_metadata_anomalies. When results_omitted=see_node_results, read the representative node_results records and identical_nodes for coverage. single_endpoint cannot prove cluster-wide absence. Fixed template. Never accepts SQL.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2306,7 +2319,7 @@ function toolSchemas() {
   // Dual raw queries are refused below; do not advertise a tool whose only
   // response cannot satisfy the host's receipt-only delivery contract.
   return tools.filter(tool => tool.name !== 'run_query_for_user'
-    && (tool.name !== 'run_ck_permission_metadata_for_user' || datasourceIds.some(value => value !== 'dlc')));
+    && (tool.name !== 'run_ck_permission_metadata_for_user' || permissionMetadataDatasourceId(datasourceIds) !== undefined));
 }
 
 input.on('line', (line) => {

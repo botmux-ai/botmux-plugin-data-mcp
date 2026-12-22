@@ -104,7 +104,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
-      - name: Run service masking, identifier, and workbook parity tests
+      - name: Run service masking, identifier, workbook, mapping, and precision parity tests
         working-directory: plugin
         env:
           DATA_MCP_SERVICE_SOURCE_ROOT: ${{ github.workspace }}/service
@@ -112,3 +112,5 @@ jobs:
         run: |
           node scripts/test-validation-diagnostics.mjs
           node scripts/test-query-excel-export.mjs
+          node scripts/test-permission-mapping.mjs
+          node scripts/test-exact-result-chain.mjs

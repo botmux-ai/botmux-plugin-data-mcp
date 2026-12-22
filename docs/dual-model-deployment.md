@@ -42,7 +42,9 @@ botmux plugin enable data-mcp --bot <BOT_NAME_OR_INDEX>
 
 - 默认私有 env 文件为 `~/.config/agent-data-mcp/env`，可用 `DATA_MCP_ENV_FILE` 指向部署实际的绝对路径。
 - 文件应为当前用户所有的普通文件，权限 `0600`；真实 token、密码、JDBC URL、数据库和账号映射只保存在宿主私有配置，不写入 Git、README、模型参数或日志。
+- 必须显式配置 `DATA_MCP_ENABLED_DATASOURCES`，与配套服务实际接受的数据源标识一致；插件不使用隐式默认标识。
 - 服务和插件的 Unix socket 配置必须一致。默认 socket 为 `~/.cache/agent-data-mcp/run/api.sock`。
+- 插件与服务 runner 拒绝继承名称以 `_PASSWORD` 结尾的环境变量；数据库密码仅放在宿主私有 env 文件。
 - `DATA_MCP_INTERNAL_AUTH_TOKEN`、`DATA_MCP_RESULT_MODEL_API_KEY` 和 `DATA_MCP_RESULT_BINDING_HMAC_KEY` 等 secret 只能由支持的 host-only 配置路径加载，不能暴露给模型沙盒。
 - 结果 Python 环境与查询服务环境分离；只把必要的公共运行库和字体目录加入结果执行器的只读授权。
 

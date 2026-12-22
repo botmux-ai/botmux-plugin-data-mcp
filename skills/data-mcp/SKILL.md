@@ -1,6 +1,6 @@
 ---
 name: data-mcp
-description: Use when a user asks to query data, locate a metric/table, inspect metadata, generate SQL, export query results, or reason about Data MCP access through Botmux. For an explicit DLC request with a fully qualified table, never call search_metadata_snapshot; go directly to validate_sql_for_user with datasource=dlc because live DLC validation supplies table, partition, engine, and permission checks. This private skill requires host-owned trusted identity from Botmux Gateway metadata.
+description: Use when a user asks to query data, locate a metric/table, inspect metadata, generate SQL, export query results, or reason about Data MCP access through Botmux. Choose the configured data source before discovery; for the live-validation source (datasource=dlc) with a fully qualified table, go directly to validate_sql_for_user for table, partition, engine, and permission checks. This private skill requires host-owned trusted identity from Botmux Gateway metadata.
 ---
 
 # Data MCP
@@ -83,7 +83,7 @@ Search priority and ranking order retrieval candidates; they do not select the
 business source. A matching field label, a daily-looking table name, finer grain,
 or a larger returned total is not proof that a source answers the question.
 
-- CK snapshot search reports `candidate_priority`, `candidate_table_count` and
+- Signed snapshot search reports `candidate_priority`, `candidate_table_count` and
   `requires_confirmation`. The count covers selectable families at the best
   matched priority, query coverage and field relevance tier before page limits,
   field caps and sibling display grouping; weaker lexical hits do not inflate this
@@ -143,26 +143,25 @@ cache, including with `quoted --raw`, history or direct APIs.
 
 Choose the data source before metadata discovery or SQL generation:
 
-1. When the user explicitly names DLC, use `datasource=dlc`. When the user
-   explicitly names ClickHouse or CK, use the host-configured ClickHouse
-   datasource identifier.
-2. When the current user request does not name a data source, default to
-   the host-configured ClickHouse datasource. Treat each new query request as a fresh source choice:
-   a DLC choice from an earlier query or test must not leak into it. Only a
-   clearly worded continuation of the same query may inherit its confirmed
-   source.
-3. Never rely on the tool schema's default data source when more than one data
-   source is enabled. Select the source explicitly under rules 1-2, and never
-   silently retry or fall back to a different source.
+1. Read the enabled data source identifiers and default from the `datasource`
+   schema of `validate_sql_for_user`. For a new query without an explicit source,
+   use the first configured identifier (the schema default).
+2. If the user explicitly names a different enabled data source, use that
+   identifier. Ask for clarification if the named source cannot be mapped to an
+   enabled identifier. A clearly worded continuation may inherit its already
+   confirmed source. A previous unrelated query cannot determine the new source.
+3. Pass the selected identifier explicitly and use the SQL dialect, metadata,
+   and partition syntax supported by that source. Never silently retry or fall
+   back to a different source.
 
 When the user describes a metric, topic, or business object instead of a table:
 
-1. For the configured ClickHouse source, call `search_metadata_snapshot` first; never query the
-   online metadata dictionary as an automatic fallback. Call
-   `search_dlc_tables_for_user` only when the current request explicitly names
-   DLC/WeData or is a clear continuation of an already confirmed DLC query.
-   A business phrase, table nickname, or earlier DLC test is not evidence that
-   the current request wants DLC. The CK snapshot is not a DLC discovery source.
+1. For a source backed by the signed metadata snapshot, call
+   `search_metadata_snapshot` first; never fall back to an online dictionary.
+   For the live-discovery source (`datasource=dlc`), call
+   `search_dlc_tables_for_user` instead. This applies whether the source was
+   selected explicitly or is the configured default. A business phrase or table
+   nickname cannot change the selected data source.
 2. Identify candidate tables, fields, partitions, and metric definitions.
 3. Ask for clarification when the business scope, date range, region, or metric
    definition is ambiguous.
@@ -268,17 +267,16 @@ model to deliver the completed result should it send the Chinese final reply.
 
 When the user names a table directly:
 
-1. For the configured ClickHouse source, inspect metadata and available fields through
-   `search_metadata_snapshot` first.
-2. For `dlc` with a fully qualified table, do not call
-   `search_metadata_snapshot`. Generate read-only SQL from the confirmed table
-   and filters, then call `validate_sql_for_user` with `datasource=dlc`. Service
-   validation performs live DLC principal, table metadata, partition, engine,
-   and table-permission checks before any query executes.
-3. If the requested DLC partition cannot be expressed because its field is
-   unknown, ask for the partition field or use the validation issue to correct
-   the SQL. Do not guess a field and do not treat CK snapshot unavailability as
-   a DLC query failure.
+1. For a source backed by the signed metadata snapshot, inspect metadata and
+   available fields through `search_metadata_snapshot` first.
+2. For the live-validation source (`datasource=dlc`) with a fully qualified
+   table, generate read-only SQL from the confirmed table and filters, then call
+   `validate_sql_for_user` with the same data source identifier. The service
+   performs live principal, table metadata, partition, engine, and permission
+   checks before execution; do not consult the snapshot for that source.
+3. If a required live-validation partition field is unknown, ask for the field
+   or use the validation issue to correct SQL. Do not guess a field or infer a
+   live-source failure from snapshot unavailability.
 4. Check partitions and row scale before large reads.
 5. Apply explicit date, region, and business filters.
 6. Use a bounded preview only when it resolves a necessary ambiguity or the
@@ -366,7 +364,7 @@ a new plan; do not automatically repeat execution or delivery.
 
 1. Do not perform destructive operations: no `DROP`, `TRUNCATE`, `DELETE`,
    partition deletion, or irreversible writes.
-2. CK grants are SQL generation only; do not execute authorization writes.
+2. For permission grants, generate SQL only; do not execute authorization writes.
 3. Default to read-only `SELECT`.
 4. Reject or ask for review on external table functions, network access
    functions, or SQL that cannot be confidently classified as read-only.
@@ -504,7 +502,7 @@ Model generation policy follows the host/service configuration. Unset temperatur
 In dual-model mode, raw result data stays in the protected native task. The internal model uses ordinary tools and files to perform the requested analysis. If a request actually exceeds the model context window, the worker may run one complete-coverage map stage and start a fresh native synthesis task with validated evidence and access to the same original result, under the original absolute deadline. The map wire codec checks exact JSON reconstruction; it does not sample the source. There is no pending-artifact-plan compaction or alternate fixed artifact executor. Safe compression/coverage metadata contains only fixed modes and counts; do not read protected results to diagnose it. A successful delivery or transfer does not prove analysis success. If a source unit or final synthesis still cannot fit the remaining budget, report a blocked analysis without silent sampling or an unlimited-context claim.
 
 
-For full-range analytical requests, do not add an outer LIMIT solely to guard result size. Follow the actual confirmed scope and retain completeness requirements. Explicit Top-N/preview requests and LIMIT clauses that define a subquery's computation preserve their business meaning; disclose them as limited scope. Do not mechanically strip LIMIT from arbitrary SQL or claim a preview is a complete dataset. Host row-limit policies may be database-owned for CK and/or DLC; the orchestration model cannot change these settings.
+For full-range analytical requests, do not add an outer LIMIT solely to guard result size. Follow the actual confirmed scope and retain completeness requirements. Explicit Top-N/preview requests and LIMIT clauses that define a subquery's computation preserve their business meaning; disclose them as limited scope. Do not mechanically strip LIMIT from arbitrary SQL or claim a preview is a complete dataset. Host row-limit policies may be owned by the selected data source; the orchestration model cannot change these settings.
 
 
 Large results may be compressed before the protected worker IPC boundary and stored in compressed form. The worker restores exact original JSON before analysis/artifacts. Internal transfer files and cache remain host-only; never read them for diagnosis. Safe status analysis.storage distinguishes persisted results available for follow-up from metadata-only delivery records after a storage failure. can_continue=false means no result-backed follow-up is possible; do not retry consumed plans or repeat a query automatically. Delivered does not imply analysis completed or cache was saved. Transfer/storage diagnostics may contain only fixed codes, modes and numeric byte counts, never payloads or file paths.

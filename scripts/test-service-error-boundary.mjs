@@ -27,7 +27,7 @@ const service=createServer((req,res)=>{
 await new Promise(resolve=>service.listen(0,'127.0.0.1',resolve));
 async function call(config, callerOverrides={}, sql='SELECT 1') {
   const child=spawn(process.execPath,[entry],{env:{...process.env,
-    BOTMUX_PLUGIN_HOME:root,BOTMUX_SESSION_ID:'transport_unit_session',DATA_MCP_MODEL_MODE:'dual',
+    BOTMUX_PLUGIN_HOME:root,BOTMUX_SESSION_ID:'transport_unit_session',DATA_MCP_ENABLED_DATASOURCES:'clickhouse',DATA_MCP_MODEL_MODE:'dual',
     DATA_MCP_ENV_FILE:envFile,...config},stdio:['pipe','pipe','pipe']});
   const closed=new Promise(resolve=>child.once('close',resolve));
   child.stderr.resume();let buffer='',timer;

@@ -48,7 +48,7 @@ const runResult = {
   ],
   result_context: canonicalContext([
     { name: 'stat_date', type: 'Date' }, { name: 'amount', type: 'UInt64' }, { name: 'secret', type: 'String' },
-  ]),
+  ], { datasource: 'sample-warehouse' }),
 };
 
 const dlcFailureResult = {
@@ -97,7 +97,7 @@ const serviceServer = createServer((req, res) => {
           { input: requestBody.sql, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }));
         result = { status: 'success', query_id: 'synthetic_conditional_query', row_count: rows.length, rows,
           columns: [{ name: 'amount', type: 'UInt64' }], truncated: false,
-          result_context: canonicalContext([{ name: 'amount', type: 'UInt64' }]) };
+          result_context: canonicalContext([{ name: 'amount', type: 'UInt64' }], { datasource: 'sample-warehouse' }) };
       } catch { result = { status: 'error', row_count: 0, rows: [], error_code: 'query_failed', message: 'SYNTHETIC_PRIVATE_FAILURE' }; }
       res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result)); return;
     }
@@ -179,6 +179,7 @@ function runPlugin(requests, extraEnv = {}) {
       env: fake.env({
         BOTMUX_SESSION_ID: 'session_result_delivery_test',
         BOTMUX_PLUGIN_HOME: pluginHome,
+        DATA_MCP_ENABLED_DATASOURCES: 'sample-warehouse,dlc',
         DATA_MCP_SERVICE_SOCKET_PATH: 'disabled',
         DATA_MCP_RUN_QUERY_ENDPOINT: `http://127.0.0.1:${serviceAddress.port}/agent/run-query`,
         DATA_MCP_ENV_FILE: hostEnvFile,
@@ -230,7 +231,7 @@ const responses = await runPlugin([
   {
     name: 'deliver_query_result_for_user',
     arguments: {
-      sql: 'SELECT amount FROM fixture', datasource: 'clickhouse',
+      sql: 'SELECT amount FROM fixture', datasource: 'sample-warehouse',
       query_plan_id: 'qplan_internal', requested_outputs: ['analysis'], question: '汇总', analysis_detail: 'brief', queryOrigin: 'stored_result',
     },
     _meta: { botmuxTrustedCaller: caller },
@@ -238,7 +239,7 @@ const responses = await runPlugin([
   {
     name: 'deliver_query_result_for_user',
     arguments: {
-      sql: 'SELECT amount FROM fixture', datasource: 'clickhouse',
+      sql: 'SELECT amount FROM fixture', datasource: 'sample-warehouse',
       query_plan_id: 'qplan_artifacts',
       requested_outputs: ['excel', 'chart', 'pdf', 'document'],
       question: '生成 Excel、图表、PDF 和文档',
@@ -289,6 +290,7 @@ for(const input of observedModelInputs) {
   assert(input.question.includes(freshExecutionFact));
   assert(!input.question.includes(storedExecutionFact));
   assert.equal(input.manifest.context.provenance,'data_mcp_validated_query_plan');
+  assert.equal(input.manifest.datasource,'sample-warehouse');
 }
 
 const statusReads = await runPlugin([
@@ -333,7 +335,7 @@ if (stagedPaths.some(existsSync)) throw new Error('staged Agent artifact was not
 const dlcFailure = await runPlugin([{
   name: 'deliver_query_result_for_user',
   arguments: {
-    sql: 'SELECT count(*) FROM fixture', datasource: 'clickhouse',
+    sql: 'SELECT count(*) FROM fixture', datasource: 'dlc',
     query_plan_id: 'qplan_dlc_failure', output_mode: 'analysis', question: '查询数据量',
   },
   _meta: { botmuxTrustedCaller: { ...caller, turnId: 'om_dlc_failure' } },
@@ -483,10 +485,10 @@ const protectedCaller = { ...caller, requestUserUnionId: 'on_host_protected', tu
   hostCapabilities: ['result_delivery_v1', 'result_delivery_receipt_only_v1'] };
 const sendsBeforeHost = botmuxRecords().length;
 const protectedReplies = await runPlugin([{
-  name: 'deliver_query_result_for_user', arguments: { sql: 'SELECT amount FROM fixture', query_plan_id: 'protected-host-plan',
+  name: 'deliver_query_result_for_user', arguments: { sql: 'SELECT amount FROM fixture', datasource: 'sample-warehouse', query_plan_id: 'protected-host-plan',
     requested_outputs: ['analysis', 'excel', 'chart'], question: 'return the synthetic analysis and file' },
   _meta: { botmuxTrustedCaller: protectedCaller },
-}], { DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only', BOTMUX_PLUGIN_ID: 'data-mcp-test-clone' });
+}], { DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only', BOTMUX_PLUGIN_ID: 'data-mcp-test-clone', DATA_MCP_ENABLED_DATASOURCES: 'dlc,sample-warehouse' });
 const envelope = protectedReplies[0]?.result?._meta?.botmuxHostDelivery;
 if (envelope?.readPolicy !== 'receipt-only' || envelope.schemaVersion !== 1 || !envelope.markdown
   || !envelope.files?.some(file => file.path.endsWith('.xlsx'))) throw new Error('protected result did not enter host protocol: ' + JSON.stringify({ status: toolPayload(protectedReplies[0]).status, error_code: toolPayload(protectedReplies[0]).error_code, envelope: !!envelope, files: envelope?.files?.length }));
@@ -501,13 +503,14 @@ const queriesBeforeOriginFollowup=queryCount,inputsBeforeOriginFollowup=observed
 const protectedContinuation = await runPlugin([{
   name: 'continue_query_result_for_user', arguments: { requested_outputs: ['analysis'], question: 'synthetic follow-up', queryOrigin: 'current_query' },
   _meta: { botmuxTrustedCaller: { ...protectedCaller, turnId: 'om_host_continuation' } },
-}], { DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only' });
+}], { DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only', DATA_MCP_ENABLED_DATASOURCES: 'dlc,sample-warehouse' });
 const continuedEnvelope = protectedContinuation[0]?.result?._meta?.botmuxHostDelivery;
 assert(continuedEnvelope?.markdown);
 assert.deepEqual(toolPayload(protectedContinuation[0]), { status: 'submitted' });
 assert.equal(queryCount,queriesBeforeOriginFollowup,'continuation must not issue another SQL query');
 assert.equal(observedModelInputs.length,inputsBeforeOriginFollowup+1);
 assert(observedModelInputs.at(-1).question.includes(storedExecutionFact));
+assert.equal(observedModelInputs.at(-1).manifest.datasource,'sample-warehouse');
 assert(!observedModelInputs.at(-1).question.includes(freshExecutionFact));
 assert(observedModelInputs.at(-1).question.includes('synthetic follow-up'));
 for(const response of [protectedReplies[0],protectedContinuation[0]])
@@ -713,7 +716,7 @@ assert.equal(botmuxRecords().length,sendsBeforeSuperseded,'a superseded empty ex
 if (process.env.DATA_MCP_TEST_BOTMUX_ROOT) {
   const {testEmptyResultGateway}=await import('./test-empty-result-gateway.mjs');
   await testEmptyResultGateway({pluginRoot,pluginHome,
-    makeEnv:()=>fake.env({BOTMUX_SESSION_ID:'session_result_delivery_test',BOTMUX_PLUGIN_HOME:pluginHome,
+    makeEnv:()=>fake.env({BOTMUX_SESSION_ID:'session_result_delivery_test',BOTMUX_PLUGIN_HOME:pluginHome,DATA_MCP_ENABLED_DATASOURCES:'sample-warehouse,dlc',
       BOTMUX_PLUGIN_ID:'data-mcp',DATA_MCP_SERVICE_SOCKET_PATH:'disabled',
       DATA_MCP_RUN_QUERY_ENDPOINT:`http://127.0.0.1:${serviceAddress.port}/agent/run-query`,
       DATA_MCP_ENV_FILE:hostEnvFile,FAKE_BOTMUX_LOG:botmuxLog,

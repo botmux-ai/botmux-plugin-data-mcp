@@ -152,6 +152,7 @@ function childEnvironment(extra = {}) {
   return {
     ...env,
     BOTMUX_SESSION_ID: 'signed-profile-session',
+    DATA_MCP_ENABLED_DATASOURCES: 'clickhouse',
     DATA_MCP_MODEL_MODE: 'dual',
     BOTMUX_PLUGIN_HOME: pluginHome,
     DATA_MCP_ENV_FILE: defaultEnvFile,

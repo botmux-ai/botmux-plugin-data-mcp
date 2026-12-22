@@ -18,7 +18,7 @@ try {
     const bytes = Buffer.from(JSON.stringify(config)); secretBytes = bytes.length; socket.end(Buffer.concat([Buffer.from(bytes.length + '\n'), bytes])); }); });
   const socketPath = join(root, 'secret.sock'); await new Promise(resolve => server.listen(socketPath, resolve));
   const socket = createConnection(socketPath); await once(socket, 'connect');
-  const env = { ...process.env, BOTMUX_PROTECTED_SECRET_FD: '3', BOTMUX_SESSION_ID: caller.sessionId, BOTMUX_PLUGIN_HOME: join(root, 'plugin-home'), DATA_MCP_MODEL_MODE: 'dual', DATA_MCP_ENV_FILE: join(root, 'absent-env') };
+  const env = { ...process.env, BOTMUX_PROTECTED_SECRET_FD: '3', BOTMUX_SESSION_ID: caller.sessionId, BOTMUX_PLUGIN_HOME: join(root, 'plugin-home'), DATA_MCP_ENABLED_DATASOURCES: 'clickhouse', DATA_MCP_MODEL_MODE: 'dual', DATA_MCP_ENV_FILE: join(root, 'absent-env') };
   child = spawn(process.execPath, [join(plugin, 'dist/mcp/server.js')], { env, stdio: ['pipe', 'pipe', 'pipe', socket] });
   socket.destroy();
   let buffer = '', stderr = '', next = 0; const pending = new Map(), all = [];

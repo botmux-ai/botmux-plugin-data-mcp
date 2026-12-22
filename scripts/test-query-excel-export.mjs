@@ -213,7 +213,7 @@ try {
     const envFile = join(test.input.pluginHome, 'host.env'); writeFileSync(envFile, '', { mode: 0o600 });
     const env = { ...process.env };
     for (const key of Object.keys(env)) if (key.startsWith('DATA_MCP_') || key === 'DATA_MCP_ENV_FILE') delete env[key];
-    Object.assign(env, { BOTMUX_PLUGIN_HOME: test.input.pluginHome, BOTMUX_SESSION_ID: 'session_export', DATA_MCP_MODEL_MODE: mode, DATA_MCP_SERVICE_SOCKET_PATH: 'disabled', DATA_MCP_SERVICE_BASE_URL: `http://127.0.0.1:${service.address().port}`, DATA_MCP_EXPORT_OUTBOX_DIR: test.input.exportRoot, DATA_MCP_EXPORT_AGENT_ATTACHMENTS_DIR: attachments, DATA_MCP_ENV_FILE: envFile });
+    Object.assign(env, { BOTMUX_PLUGIN_HOME: test.input.pluginHome, BOTMUX_SESSION_ID: 'session_export', DATA_MCP_ENABLED_DATASOURCES: 'clickhouse', DATA_MCP_MODEL_MODE: mode, DATA_MCP_SERVICE_SOCKET_PATH: 'disabled', DATA_MCP_SERVICE_BASE_URL: `http://127.0.0.1:${service.address().port}`, DATA_MCP_EXPORT_OUTBOX_DIR: test.input.exportRoot, DATA_MCP_EXPORT_AGENT_ATTACHMENTS_DIR: attachments, DATA_MCP_ENV_FILE: envFile });
     const child = spawn(process.execPath, [join(pluginRoot, 'dist/mcp/server.js')], { env, stdio: ['pipe', 'pipe', 'pipe'] }); children.push(child);
     const lines = createInterface({ input: child.stdout }); const pending = new Map(); let id = 0;
     lines.on('line', text => { const value = JSON.parse(text); pending.get(value.id)?.(value); });

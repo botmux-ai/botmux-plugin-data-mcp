@@ -71,7 +71,7 @@ prefers a non-empty `BOTMUX_SESSION_ID` and otherwise uses a non-empty
 `BOTMUX_EXECUTION_ID` for sessionless execution. It reads both values only from
 the plugin process environment and forwards the selected value through the
 existing hidden `caller_session_id` service field; model arguments cannot set
-or override it. Plans also bind union id, SQL, the configured ClickHouse datasource,
+or override it. Plans also bind union id, SQL, the selected data source,
 Lark app id, and schedule task id when applicable. Normal plans run once;
 `execution_mode=compare` plans run exactly twice with a separately capped
 15-minute TTL. Every run resolves credentials and re-runs the service guard.
@@ -100,7 +100,7 @@ npm test
 npm pack --dry-run
 ```
 
-`npm test` 会完成构建、manifest/产物校验以及全部默认离线回归。`prepublishOnly` 同样执行 `npm test`，不依赖 Bun。默认测试读取本仓库 `scripts/fixtures/` 中的合成用例；如需额外与独立 Data MCP Python 服务做实现一致性交叉校验，可显式设置 `DATA_MCP_SERVICE_SOURCE_ROOT` 为服务源码的绝对路径后运行 `node scripts/test-validation-diagnostics.mjs`，该外部 checkout 不是默认测试或发布依赖。
+`npm test` 会完成构建、manifest/产物校验以及全部默认离线回归。`prepublishOnly` 同样执行 `npm test`，不依赖 Bun。默认测试读取本仓库 `scripts/fixtures/` 中的合成用例；如需额外与独立 Data MCP Python 服务做实现一致性交叉校验，可显式设置 `DATA_MCP_SERVICE_SOURCE_ROOT` 为服务源码的绝对路径后运行 `node scripts/test-validation-diagnostics.mjs`，该外部 checkout 不是默认测试或发布依赖。 CI 的 `service-parity` 任务还会针对相同固定服务源码运行 `test-query-excel-export.mjs`、`test-permission-mapping.mjs` 和 `test-exact-result-chain.mjs`。账号映射与精确数值测试使用服务仓的独立合成 fixture，并从固定服务配置读取测试数据源标识；服务仓移除旧插件目录时需保留精确数值 fixture 至 `tests/fixtures/exact_query_result.py`。
 
 ## Install
 
@@ -114,6 +114,8 @@ botmux data-mcp:status
 ```
 
 也可以从对应 GitHub Release 下载同版本 `.tgz` 与 `.tgz.sha512`，先核对 SRI SHA-512，再用绝对 `file:` 路径安装。不要绕过宿主的完整性确认流程。
+
+如果同一 `data-mcp` ID 已登记为其它包名，插件市场会拒绝直接覆盖。升级前停止相关服务并备份宿主私有配置，使用上述核验过的绝对 `file:` 包路径安装；受保护安装须按新包名、版本及当前登记状态重新生成确认 guard，旧 guard 不可复用。安装后核对登记身份、私有配置、服务状态及数据源配置。
 
 ### 从独立源码仓库安装
 
@@ -172,12 +174,14 @@ Use `botmux plugin install . --link` only for source-linked development from a s
 
 Use controlled environment variables or Botmux plugin private config. Do not put
 real tokens, passwords, cookies, JDBC URLs, or account mapping files into the
-published package.
+published package. The plugin and service runner reject inherited environment
+variables whose names end in `_PASSWORD` (case-insensitive); store credentials
+in the host-only environment file instead.
 
 Environment contract:
 
 - `DATA_MCP_ENABLED_DATASOURCES`
-  - Host-controlled comma-separated datasource identifiers. The generic standalone default is `clickhouse`; production deployments must set the exact identifiers configured on the paired Data MCP service when they differ. No deployment-specific identifier is stored in this repository.
+  - Required, host-controlled comma-separated datasource identifiers. Set the same identifiers in the plugin and the paired Data MCP service, including when using the minimum paired service version above. There is no implicit default: an absent or malformed setting prevents the MCP server from starting with a configuration error. Use the service-defined identifiers in the private environment file, for example `sample-warehouse,dlc` only if that service actually supports those identifiers. The first configured identifier is the default for each new query. Select another enabled identifier only when explicitly requested or when continuing a query with an already confirmed source.
 - `DATA_MCP_SERVICE_BASE_URL`
   - Default: `http://127.0.0.1:8765`
   - Used to derive `/agent/validate-sql` and `/agent/run-query`.
@@ -309,7 +313,7 @@ there is no create_chart/create_excel product-function contract or fixed number
 of metrics. The same result can support different projections for a chart and a
 workbook. Exact values and nulls must remain intact. All processing and products
 stay inside the protected result boundary; the outer model gets safe receipts.
-The ClickHouse transport forces quoted Decimal and 64-bit integer JSON values,
+The paired service preserves supported exact Decimal and 64-bit integer values as JSON strings,
 so exact strings survive the Python service, MCP IPC, and Agent boundaries. Per
 trusted turn id and requested output category, only one reservation is accepted.
 If any requested category is already reserved, the whole attempt is refused
@@ -356,7 +360,7 @@ prompts or responses to ordinary logs.
 | `data_mcp_query_plan` | Planning guidance only; does not execute SQL | Fixed planning error |
 | `validate_sql_for_user` | Sanitized datasource, table/column names, normalized SQL, and plan id; never rows or sample values | Fixed validation code; database error details are removed |
 | `run_query_for_user` | Default single mode returns validated query rows; dual mode refuses raw execution | Query result in single mode; isolated-operation error in dual mode |
-| `run_ck_permission_metadata_for_user` | Protected dual mode returns only server-classified ClickHouse permission metadata for a validated plan | Fixed status; other queries require protected delivery |
+| `run_ck_permission_metadata_for_user` | Protected dual mode returns only server-classified permission metadata for a validated plan | Fixed status; other queries require protected delivery |
 | `deliver_query_result_for_user` | Fixed direct-delivery status, byte/attachment counts, and truncation flag; the internal result Agent receives rows/schema/context, uses ordinary tools, and the result is replied to the signed original Feishu message | Fixed isolated-operation or direct-delivery error |
 | `continue_query_result_for_user` | Fixed direct-delivery receipt; active-result handles are not arguments | Fixed deterministic state or direct-delivery error only |
 | `refresh_metadata_snapshot` | Refresh status; schedule-only and no SQL arguments | Policy/service status without query rows |
