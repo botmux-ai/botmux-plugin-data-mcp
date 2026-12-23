@@ -1738,9 +1738,8 @@ async function callDataMcpService(kind, caller, args, runtimeConfig, existingSto
     if (dataMcpModelMode() === 'dual' && (kind === 'run' || kind === 'export')) {
       try { rememberSubmittedQuery(caller, payload, existingStore); }
       catch {
-        // Do not dispatch another query with an older readable submission left
-        // behind if a configured store cannot replace its history record.
-        return { status: 'error', error_code: 'submitted_query_state_unavailable', message: '无法保存本次查询提交记录，未提交查询' };
+        // History is an optional readback aid. The store invalidates any stale
+        // submission on write failure; query and export admission are unchanged.
       }
     }
     response = explicit || !socketPath

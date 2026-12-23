@@ -179,7 +179,7 @@ export class ResultStore {
     // A submission is independent of the active result generation: export,
     // empty results and failed delivery must not overwrite or clear that result.
     // Reuse the same private record directory, HMAC binding, quota and TTL.
-    return this.putBoundRecord(this.submittedQueryBinding(identity), { sql, datasource }, now);
+    return this.putBoundRecord(this.submittedQueryBinding(identity), { sql, datasource }, now, true);
   }
 
   lastSubmittedQuery(identity, now = Date.now()) {
@@ -192,7 +192,7 @@ export class ResultStore {
     return { sql, datasource };
   }
 
-  putBoundRecord({ bindingKey, ownerKey }, payload, now) {
+  putBoundRecord({ bindingKey, ownerKey }, payload, now, clearOnFailure = false) {
     const path = this.recordPath(bindingKey);
     this.cleanup(now);
     const previous = this.readRecord(path,true);
@@ -209,12 +209,22 @@ export class ResultStore {
       absoluteExpiresAt: Math.min(createdAt + this.absoluteTtlMs, now + this.absoluteTtlMs),
       payload,
     };
-    const serialized = this.serializeRecord(record);
-    const bytes = Buffer.byteLength(serialized);
-    if (bytes > this.maxResultBytes){const error=new Error('result_store_result_too_large');error.storageAudit={storagePayloadBytes:bytes,storageLimitBytes:this.maxResultBytes};throw error;}
-    this.enforceQuota(ownerKey, bytes, previous ? statSync(path).size : 0);
-    this.atomicWrite(path, serialized);
-    return record;
+    try {
+      const serialized = this.serializeRecord(record);
+      const bytes = Buffer.byteLength(serialized);
+      if (bytes > this.maxResultBytes){const error=new Error('result_store_result_too_large');error.storageAudit={storagePayloadBytes:bytes,storageLimitBytes:this.maxResultBytes};throw error;}
+      this.enforceQuota(ownerKey, bytes, previous ? statSync(path).size : 0);
+      this.atomicWrite(path, serialized);
+      return record;
+    } catch (error) {
+      if (clearOnFailure) {
+        // Submission history is optional. Remove a stale or partially written
+        // record for this binding, without deleting another submission's generation.
+        const current = this.readRecord(path, true);
+        if (current && (matchesRevision(current, previous) || matchesRevision(current, record))) safeUnlink(path);
+      }
+      throw error;
+    }
   }
 
   replaceIfVersion(identity, expectedVersion, payload, now = Date.now(), prepared) {

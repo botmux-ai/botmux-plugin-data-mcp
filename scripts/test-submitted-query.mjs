@@ -192,13 +192,33 @@ try {
   releaseSlow();
   await slower;
   assertSubmitted(await plan(restarted), { sql: newer, datasource: 'sample-secondary' });
+  const sharedStore = new ResultStore({ pluginHome, secret });
+  const otherBinding = { ...binding, sessionId: 'sample_quota_other_topic' };
+  const otherResult = { result: { rows: [{ sample_value: 'synthetic-quota'.repeat(600) }] } };
+  const otherSubmission = { sql: 'SELECT 105 AS sample_other_topic', datasource: 'sample-warehouse' };
+  sharedStore.put(otherBinding, otherResult);
+  sharedStore.putSubmittedQuery(otherBinding, otherSubmission);
+  const activeBeforeQuota = sharedStore.read(binding, Date.now(), true);
   const beforeQuotaFailure = requests.length;
-  const quotaFailure = start({ extra: { DATA_MCP_RESULT_MAX_BYTES: '16' } });
+  const quotaFailure = start({ extra: { DATA_MCP_RESULT_MAX_OWNER_BYTES: '2048' } });
   const quotaReply = await quotaFailure.call('export_query_to_excel_file', { sql: 'SELECT 104 AS sample_quota', query_plan_id: 'sample_plan_quota' });
-  assert(quotaReply.result._meta.botmuxHostDelivery.markdown.includes('submitted_query_state_unavailable'));
-  assert.equal(requests.length, beforeQuotaFailure);
-  assertSubmitted(await plan(restarted), { sql: newer, datasource: 'sample-secondary' });
+  assert.equal(quotaReply.result._meta.botmuxHostDelivery.files.length, 1);
+  assert.equal(requests.length, beforeQuotaFailure + 1);
+  assert.equal(payload(await plan(restarted)).last_submitted_query, undefined);
+  assert.deepEqual(sharedStore.read(binding, Date.now(), true), activeBeforeQuota);
+  assert.deepEqual(sharedStore.read(otherBinding).record.payload, otherResult);
+  assert.deepEqual(sharedStore.lastSubmittedQuery(otherBinding), otherSubmission);
   await quotaFailure.close();
+
+  await query(restarted, newer, 'sample_plan_restore_history');
+  const beforeSizeFailure = requests.length;
+  const sizeFailure = start({ extra: { DATA_MCP_RESULT_MAX_BYTES: '1024' } });
+  const longSql = 'SELECT 106 AS sample_size /* ' + 'synthetic'.repeat(400) + ' */';
+  const sizeReply = await query(sizeFailure, longSql, 'sample_plan_size_failure');
+  assert.equal(payload(sizeReply).status, 'submitted');
+  assert.equal(requests.length, beforeSizeFailure + 1);
+  assert.equal(payload(await plan(restarted)).last_submitted_query, undefined);
+  await sizeFailure.close();
   await restarted.close();
 
   // Submission metadata shares the existing store quotas, privacy and TTL,
@@ -211,6 +231,28 @@ try {
   store.clear(binding);
   assert.deepEqual(store.lastSubmittedQuery(binding, now + 999), synthetic);
   assert.equal(store.lastSubmittedQuery(binding, now + 1000), undefined);
+
+  // A concurrent, successfully recorded submission must survive cleanup of
+  // the older attempt when its store write fails.
+  const later = { sql: 'SELECT 107 AS sample_concurrent', datasource: 'sample-secondary' };
+  const writer = new ResultStore({ pluginHome, secret });
+  const failingWriter = new ResultStore({ pluginHome, secret });
+  writer.putSubmittedQuery(binding, synthetic);
+  failingWriter.enforceQuota = () => {
+    writer.putSubmittedQuery(binding, later);
+    throw new Error('synthetic_quota_race');
+  };
+  assert.throws(() => failingWriter.putSubmittedQuery(binding, synthetic), /synthetic_quota_race/);
+  assert.deepEqual(writer.lastSubmittedQuery(binding), later);
+
+  const afterRename = new ResultStore({ pluginHome, secret });
+  const atomicWrite = afterRename.atomicWrite.bind(afterRename);
+  afterRename.atomicWrite = (...args) => {
+    atomicWrite(...args);
+    throw new Error('synthetic_write_ack_lost');
+  };
+  assert.throws(() => afterRename.putSubmittedQuery(binding, synthetic), /synthetic_write_ack_lost/);
+  assert.equal(writer.lastSubmittedQuery(binding), undefined);
   console.log('submitted query: query/export, failure and concurrent completion, restart, trusted binding, schedule, data isolation and unchanged single mode passed');
 } finally {
   releaseSlow?.();
