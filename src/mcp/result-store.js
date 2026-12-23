@@ -164,7 +164,35 @@ export class ResultStore {
   }
 
   put(identity, payload, now = Date.now()) {
+    return this.putBoundRecord(this.binding(identity), payload, now);
+  }
+
+  submittedQueryBinding(identity) {
     const { bindingKey, ownerKey } = this.binding(identity);
+    return { bindingKey: this.digest('submitted-query-v1', [bindingKey]), ownerKey };
+  }
+
+  putSubmittedQuery(identity, { sql, datasource }, now = Date.now()) {
+    if (typeof sql !== 'string' || !sql.trim() || typeof datasource !== 'string' || !datasource.trim()) {
+      throw new Error('submitted_query_invalid');
+    }
+    // A submission is independent of the active result generation: export,
+    // empty results and failed delivery must not overwrite or clear that result.
+    // Reuse the same private record directory, HMAC binding, quota and TTL.
+    return this.putBoundRecord(this.submittedQueryBinding(identity), { sql, datasource }, now);
+  }
+
+  lastSubmittedQuery(identity, now = Date.now()) {
+    const { bindingKey, ownerKey } = this.submittedQueryBinding(identity);
+    const record = this.readRecord(this.recordPath(bindingKey));
+    if (!record || record.bindingKey !== bindingKey || record.ownerKey !== ownerKey
+      || record.absoluteExpiresAt <= now || record.idleExpiresAt <= now) return undefined;
+    const { sql, datasource } = record.payload ?? {};
+    if (typeof sql !== 'string' || !sql.trim() || typeof datasource !== 'string' || !datasource.trim()) return undefined;
+    return { sql, datasource };
+  }
+
+  putBoundRecord({ bindingKey, ownerKey }, payload, now) {
     const path = this.recordPath(bindingKey);
     this.cleanup(now);
     const previous = this.readRecord(path,true);

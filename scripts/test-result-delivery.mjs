@@ -293,6 +293,12 @@ for(const input of observedModelInputs) {
   assert.equal(input.manifest.datasource,'sample-warehouse');
 }
 
+const submittedQueryPlan = await runPlugin([{ name: 'data_mcp_query_plan', arguments: {}, _meta: { botmuxTrustedCaller: caller } }]);
+assert.deepEqual(toolPayload(submittedQueryPlan[0]).last_submitted_query, { sql: 'SELECT amount FROM fixture', datasource: 'sample-warehouse' });
+assert(!JSON.stringify(submittedQueryPlan).includes(sentinel));
+assert(!JSON.stringify(submittedQueryPlan).includes('row_count'));
+assert.equal(queryCount, 2, 'reading submitted SQL must not execute any query');
+
 const statusReads = await runPlugin([
   { name: 'get_query_delivery_status_for_user', arguments: {}, _meta: { botmuxTrustedCaller: caller } },
   { name: 'get_query_delivery_status_for_user', arguments: {}, _meta: { botmuxTrustedCaller: { ...caller, requestUserUnionId: 'on_other' } } },

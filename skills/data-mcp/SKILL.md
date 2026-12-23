@@ -374,7 +374,7 @@ a new plan; do not automatically repeat execution or delivery.
 The plugin MCP server exposes:
 
 - `data_mcp_identity_probe`: diagnostic only, returns the trusted identity source visible to the plugin (`gateway_meta` or `trusted_turn_fallback`) without trusting model arguments.
-- `data_mcp_query_plan`: plan-only helper; does not execute database access.
+- `data_mcp_query_plan`: plan-only helper; does not execute database access. In dual mode, call it to confirm the latest submitted SQL and data source for your current identity and topic; `last_submitted_query` records submission only, without execution outcome or result data.
 - `validate_sql_for_user`: forwards explicit SQL and trusted identity to the Data MCP service for read-only validation; `execution_mode` is limited to `single|compare`.
 - `run_query_for_user`: returns the bounded result only in explicitly configured
   single-model mode; in dual-model mode it is fail-closed.
