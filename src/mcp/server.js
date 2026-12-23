@@ -393,6 +393,30 @@ function activeResultIdentity(caller) {
   };
 }
 
+function rememberSubmittedQuery(caller, payload, existingStore) {
+  let identity;
+  try { identity = activeResultIdentity(caller); }
+  catch { return; } // No topic-bound trusted identity means no SQL history.
+  let store;
+  try { store = existingStore ?? resultStoreFor(caller); }
+  catch (error) {
+    // An export can operate without the optional result store configuration.
+    // The plan helper likewise cannot read history in that configuration.
+    if (error?.message === 'result_store_not_configured') return;
+    throw error;
+  }
+  // Capture only the exact request payload, before dispatch, so completion
+  // order and service errors cannot alter the most recent submission.
+  store.putSubmittedQuery(identity, { sql: payload.sql, datasource: payload.datasource });
+}
+
+function lastSubmittedQuery(caller) {
+  try {
+    const identity = activeResultIdentity(caller);
+    return resultStoreFor(caller).lastSubmittedQuery(identity);
+  } catch { return undefined; }
+}
+
 function trustedQueryPlanContext() {
   const sessionId = nonBlankProcessEnv('BOTMUX_SESSION_ID');
   if (sessionId) return { id: sessionId, source: 'session' };
@@ -1076,7 +1100,7 @@ async function deliverQueryResult(caller, args, runtimeConfig) {
   const capacityPreparation = typeof args.empty_result_reason === 'string' ? undefined : prepareCapacity();
   let result;
   try {
-    result = await callDataMcpService('run', caller, args, runtimeConfig);
+    result = await callDataMcpService('run', caller, args, runtimeConfig, store);
   } catch (error) {
     if (store && Number.isSafeInteger(reservedVersion)) {
       store.clearIfVersion(identity, reservedRevision());
@@ -1450,7 +1474,7 @@ async function sendPreparedDirectReply(caller, prepared) {
   return operation;
 }
 
-async function callDataMcpService(kind, caller, args, runtimeConfig) {
+async function callDataMcpService(kind, caller, args, runtimeConfig, existingStore) {
   if (!caller.requestUserUnionId) {
     return {
       status: 'validation_error',
@@ -1711,6 +1735,13 @@ async function callDataMcpService(kind, caller, args, runtimeConfig) {
   try {
     const explicit = explicitServiceEndpoint(kind, runtimeConfig);
     const socketPath = serviceSocketPath(runtimeConfig);
+    if (dataMcpModelMode() === 'dual' && (kind === 'run' || kind === 'export')) {
+      try { rememberSubmittedQuery(caller, payload, existingStore); }
+      catch {
+        // History is an optional readback aid. The store invalidates any stale
+        // submission on write failure; query and export admission are unchanged.
+      }
+    }
     response = explicit || !socketPath
       ? await postJsonOverUrl(explicit || serviceEndpoint(kind, runtimeConfig), payload, runtimeConfig)
       : await postJsonOverUnixSocket(socketPath, servicePath(kind), payload, runtimeConfig);
@@ -1926,7 +1957,9 @@ async function handleToolCall(request) {
   }
 
   if (name === 'data_mcp_query_plan') {
+    const submittedQuery = modelMode === 'dual' ? lastSubmittedQuery(caller) : undefined;
     ok(request.id, jsonTool({
+      ...(submittedQuery ? { last_submitted_query: submittedQuery } : {}),
       ok: true,
       trustedCaller: callerDiagnostic(caller),
       status: 'plan_only',
@@ -2099,7 +2132,7 @@ function toolSchemas() {
     },
     {
       name: 'data_mcp_query_plan',
-      description: 'Build a safe Data MCP query plan without executing database access.',
+      description: 'Build a safe Data MCP query plan without executing database access. In dual mode, call this to confirm the SQL and data source from your latest submitted query or export; last_submitted_query describes submission only.',
       inputSchema: {
         type: 'object',
         properties: {
