@@ -372,6 +372,14 @@ prompts or responses to ordinary logs.
 There is no model-visible raw business-result route in dual mode. Database service
 errors must not be relayed verbatim when they can echo literals from a query.
 
+For a query across all configured nodes, pass `all_nodes: true` to validation
+and to the registered query execution tool. The service decides availability
+and SQL eligibility. Results are appended with their origin. LIMIT, sorting
+and aggregates apply per node. A regular result can include `responding_node`.
+Protected delivery supplies provenance to the private result Agent and keeps
+the existing outer receipt. Table permission results can include
+`table_presence` with the status and engine for each node.
+
 Metadata discovery calls `search_metadata_snapshot`; refresh accepts only a
 host-injected `schedule_creator` identity with task/app/owner binding and never
 accepts SQL, table names, identity, or task fields from model arguments.

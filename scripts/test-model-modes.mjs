@@ -166,6 +166,22 @@ try{
   const sql='SELECT synthetic_value FROM synthetic.events';assert.equal(payload(await p.call('validate_sql_for_user',{sql})).status,'success');
   const before=runs;assert(JSON.stringify(await p.call('run_query_for_user',{sql,query_plan_id:'qplan_modes'})).includes(row));assert.equal(runs,before+1);assert.equal(models,0);
   assert.equal(requests.at(-1).request_user_union_id,caller.requestUserUnionId);assert.equal(requests.at(-1).sql,sql);
+  assert.equal(Object.hasOwn(requests.at(-1), 'all_nodes'), false);
+  const tools = (await p.rpc('tools/list')).result.tools;
+  for (const name of ['validate_sql_for_user', 'run_query_for_user']) {
+   assert.equal(tools.find(tool => tool.name === name).inputSchema.properties.all_nodes.type, 'boolean');
+  }
+  assert.equal(payload(await p.call('validate_sql_for_user',{sql,all_nodes:true})).status,'success');
+  assert.equal(requests.at(-1).all_nodes,true);
+  const previousRunResult = runResult;
+  runResult = {status:'success', responding_node:'sample-one', row_count:1,
+   columns, rows:[{synthetic_value:row}]};
+  assert.deepEqual(payload(await p.call('run_query_for_user',{sql,query_plan_id:'qplan_modes',all_nodes:true})), runResult);
+  assert.equal(requests.at(-1).all_nodes,true);
+  runResult = previousRunResult;
+  const priorRequests = requests.length;
+  assert.equal(payload(await p.call('validate_sql_for_user',{sql,all_nodes:'true'})).status,'validation_error');
+  assert.equal(requests.length,priorRequests);
   const beforeHidden=runs;for(const tool of ['deliver_query_result_for_user','continue_query_result_for_user'])assert((await p.call(tool,{sql,query_plan_id:'qplan_modes'})).error.message.includes('unknown_tool'));
   assert(JSON.stringify(await p.call('get_query_delivery_status_for_user')).includes('invalid_delivery_status_request'));
   assert.equal(runs,beforeHidden);
@@ -336,6 +352,20 @@ try{
  try {
   const result=payload(await required.call('inspect_ck_subjects_by_table',{target_tables:['synthetic_db.synthetic_a']}));
   assert.deepEqual(result,accessAuditResponse);
+  const tableTool = protectedNames.find(name => name.endsWith('_subjects_by_table'));
+  const target = {target_tables:['synthetic_db.synthetic_a']};
+  const presence = [{database:'synthetic_db', table:'synthetic_a', node:'single_endpoint',
+   status:'present', engine:'ExampleEngine'}];
+  lookupResponse={...accessAuditResponse,...target,table_presence:presence};
+  assert.deepEqual(payload(await required.call(tableTool,target)),lookupResponse);
+  lookupResponse={...lookupResponse,table_presence:[{...presence[0],node:'other'}]};
+  assert.equal(payload(await required.call(tableTool,target)).error_code,'access_audit_receipt_invalid');
+  lookupResponse={...lookupResponse,table_presence:[{...presence[0],status:'missing',engine:null}]};
+  assert.equal(payload(await required.call(tableTool,target)).error_code,'access_audit_receipt_invalid');
+  lookupResponse={...lookupResponse,verdict:'partial'};
+  assert.deepEqual(payload(await required.call(tableTool,target)),lookupResponse);
+  lookupResponse={...structuredAuditError,...target,table_presence:[{...presence[0],status:'unknown',engine:null}]};
+  assert.deepEqual(payload(await required.call(tableTool,target)),lookupResponse);
   lookupResponse={...accessAuditResponse,rows:[{synthetic_value:row}]};
   const invalidAudit=await required.call('inspect_ck_subjects_by_table',{target_tables:['synthetic_db.synthetic_a']});
   assert.equal(payload(invalidAudit).error_code,'access_audit_receipt_invalid');

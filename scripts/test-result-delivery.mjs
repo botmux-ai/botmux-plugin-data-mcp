@@ -21,6 +21,8 @@ const botmuxLog = join(root, 'botmux.jsonl');
 const sentinel = 'CONFIDENTIAL_BUSINESS_ROW_7319';
 const modelOutput = '受控分析结果：合成记录。';
 const observedModelInputs = [];
+assert(userFailureMarkdown({error_code:'datasource_unreachable',failed_node:'node_1_2'}).includes('node_1_2'));
+assert(!userFailureMarkdown({error_code:'datasource_unreachable',failed_node:'SYNTHETIC UNEXPECTED LABEL'}).includes('SYNTHETIC UNEXPECTED LABEL'));
 let modelSawSentinel = false;
 let modelSawAuth = false;
 let modelSawLimitEvidence = false;
@@ -50,6 +52,22 @@ const runResult = {
     { name: 'stat_date', type: 'Date' }, { name: 'amount', type: 'UInt64' }, { name: 'secret', type: 'String' },
   ], { datasource: 'sample-warehouse' }),
 };
+
+const syntheticNodeLabels = ['node_1_1', 'node_1_2'];
+const syntheticNodeColumn = '_source_node';
+const nodeColumn = { name: syntheticNodeColumn, type: 'String' };
+const scopedRunResult = {
+  ...runResult,
+  source_nodes: syntheticNodeLabels,
+  source_node_column: syntheticNodeColumn,
+  columns: [...runResult.columns, nodeColumn],
+  rows: runResult.rows.map((row, index) => ({ ...row, [syntheticNodeColumn]: syntheticNodeLabels[index] })),
+  result_context: canonicalContext([
+    { name: 'stat_date', type: 'Date' }, { name: 'amount', type: 'UInt64' },
+    { name: 'secret', type: 'String' }, nodeColumn,
+  ], { datasource: 'sample-warehouse' }),
+};
+let receivedNodeScope = false;
 
 const dlcFailureResult = {
   status: 'error', result_class: 'policy_error', datasource: 'dlc',
@@ -115,10 +133,11 @@ const serviceServer = createServer((req, res) => {
       res.end(JSON.stringify({ status: 'error', message: 'PRIVATE_CONDITION_TRUE', error_code: 'query_failed' }));
       return;
     }
+    if (requestBody.all_nodes === true) receivedNodeScope = true;
     const responseBody = requestBody.query_plan_id === 'qplan_dlc_failure'
       ? dlcFailureResult : runResult;
     res.writeHead(200, { 'content-type': 'application/json', 'x-request-id': 'req_delivery_fixture' });
-    res.end(JSON.stringify(responseBody));
+    res.end(JSON.stringify(requestBody.all_nodes === true ? scopedRunResult : responseBody));
   });
 });
 await new Promise(resolve => serviceServer.listen(0, '127.0.0.1', resolve));
@@ -232,7 +251,7 @@ const responses = await runPlugin([
     name: 'deliver_query_result_for_user',
     arguments: {
       sql: 'SELECT amount FROM fixture', datasource: 'sample-warehouse',
-      query_plan_id: 'qplan_internal', requested_outputs: ['analysis'], question: '汇总', analysis_detail: 'brief', queryOrigin: 'stored_result',
+      query_plan_id: 'qplan_internal', all_nodes: true, requested_outputs: ['analysis'], question: '汇总', analysis_detail: 'brief', queryOrigin: 'stored_result',
     },
     _meta: { botmuxTrustedCaller: caller },
   },
@@ -286,6 +305,12 @@ if (queryCount !== 2) throw new Error(`each delivery must query exactly once; go
 const freshExecutionFact='数据执行事实：本次已由数据服务实际执行查询；当前处理的是这次查询的返回结果。';
 const storedExecutionFact='数据执行事实：本次续分析使用已保存结果，未为这次续分析重新执行查询。';
 assert.equal(observedModelInputs.length,2);
+assert.equal(receivedNodeScope,true);
+const nodeManifest = observedModelInputs.find(input => input.manifest.source_node_column)?.manifest;
+assert.equal(nodeManifest?.source_node_column,syntheticNodeColumn);
+assert.deepEqual(nodeManifest?.source_nodes,syntheticNodeLabels);
+assert(!analysisVisible.includes(syntheticNodeColumn));
+assert(!analysisVisible.includes(syntheticNodeLabels[0]));
 for(const input of observedModelInputs) {
   assert(input.question.includes(freshExecutionFact));
   assert(!input.question.includes(storedExecutionFact));
@@ -492,6 +517,7 @@ const protectedCaller = { ...caller, requestUserUnionId: 'on_host_protected', tu
 const sendsBeforeHost = botmuxRecords().length;
 const protectedReplies = await runPlugin([{
   name: 'deliver_query_result_for_user', arguments: { sql: 'SELECT amount FROM fixture', datasource: 'sample-warehouse', query_plan_id: 'protected-host-plan',
+    all_nodes: true,
     requested_outputs: ['analysis', 'excel', 'chart'], question: 'return the synthetic analysis and file' },
   _meta: { botmuxTrustedCaller: protectedCaller },
 }], { DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only', BOTMUX_PLUGIN_ID: 'data-mcp-test-clone', DATA_MCP_ENABLED_DATASOURCES: 'dlc,sample-warehouse' });
@@ -517,6 +543,7 @@ assert.equal(queryCount,queriesBeforeOriginFollowup,'continuation must not issue
 assert.equal(observedModelInputs.length,inputsBeforeOriginFollowup+1);
 assert(observedModelInputs.at(-1).question.includes(storedExecutionFact));
 assert.equal(observedModelInputs.at(-1).manifest.datasource,'sample-warehouse');
+assert.deepEqual(observedModelInputs.at(-1).manifest.source_nodes,syntheticNodeLabels);
 assert(!observedModelInputs.at(-1).question.includes(freshExecutionFact));
 assert(observedModelInputs.at(-1).question.includes('synthetic follow-up'));
 for(const response of [protectedReplies[0],protectedContinuation[0]])
