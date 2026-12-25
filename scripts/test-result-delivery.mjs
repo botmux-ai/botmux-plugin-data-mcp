@@ -120,6 +120,7 @@ const serviceServer = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result)); return;
     }
     const classifiedFailures = {
+      qplan_node_diagnostic: {error_code:'datasource_unreachable',failed_node:'node_1_2'},
       qplan_sql_diagnostic: {error_code:'ck_47',result_class:'ck_query_error',quality_warnings:['Unknown identifier PRIVATE_FIELD in db.orders']},
       qplan_permission_diagnostic: {error_code:'permission_denied',issues:[{message:'SELECT denied on private_db.orders'}]},
       qplan_timeout_diagnostic: {error_code:'query_timeout',message:'PRIVATE_TIMEOUT_DETAIL'},
@@ -568,6 +569,26 @@ for(const [plan,category,detail] of [
   const card=replies[0].result._meta.botmuxHostDelivery;
   assert.equal(card.readPolicy,'receipt-only');assert(card.markdown.includes(category));assert(card.markdown.includes(detail));
   assert(!JSON.stringify(replies[0].result.content).includes(detail));
+}
+for (const readPolicy of ['legacy', 'receipt-only']) {
+  const receiptOnly = readPolicy === 'receipt-only';
+  const nodeCaller = {
+    ...(receiptOnly ? protectedCaller : caller),
+    turnId: 'om_synthetic_node_' + (receiptOnly ? 'protected' : 'legacy'),
+  };
+  const latestBefore = botmuxRecords().length;
+  const [reply] = await runPlugin([{
+    name: 'deliver_query_result_for_user',
+    arguments: {sql:'SELECT amount FROM fixture',query_plan_id:'qplan_node_diagnostic',
+      all_nodes:true, empty_result_reason:'Synthetic empty result'},
+    _meta: {botmuxTrustedCaller: nodeCaller},
+  }], {DATA_MCP_RESULT_DELIVERY_READ_POLICY:readPolicy});
+  const cardBody = receiptOnly ? reply.result._meta?.botmuxHostDelivery?.markdown : latestSend()?.content;
+  const requests = botmuxRecords().slice(latestBefore);
+  assert.equal(requests.filter(record => record.args[0] === 'send').length, receiptOnly ? 0 : 1);
+  if (receiptOnly) assert.equal(requests.length, 0);
+  assert.match(cardBody, /node_1_2/);
+  assert(!JSON.stringify(reply.result.content).includes('node_1_2'));
 }
 for (const [query_plan_id, sql] of [
   ['qplan_throwif_true', 'SELECT throwIf(sum(amount) > 1000000) FROM fixture'],

@@ -379,6 +379,8 @@ and aggregates apply per node. A regular result can include `responding_node`.
 Protected delivery supplies provenance to the private result Agent and keeps
 the existing outer receipt. Table permission results can include
 `table_presence` with the status and engine for each node.
+The plugin requests this field only on the table permission endpoint. Older
+services can continue returning the earlier metadata format.
 
 Metadata discovery calls `search_metadata_snapshot`; refresh accepts only a
 host-injected `schedule_creator` identity with task/app/owner binding and never

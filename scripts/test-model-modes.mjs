@@ -98,6 +98,11 @@ assert.deepEqual(sanitizeMetadataSearchResult({status:'not_found',message:metada
  {status:'not_found',error_code:'metadata_snapshot_no_match'});
 const service=createServer((req,res)=>{let data='';req.on('data',b=>data+=b);req.on('end',()=>{
  const body=JSON.parse(data);requests.push(body);
+ const url = new URL(req.url, 'http://example.invalid');
+ if (url.pathname.endsWith('-subjects-by-table')) {
+  assert.equal(url.searchParams.get('include_table_presence'), 'true');
+  req.url = url.pathname;
+ }
  if(body.sql==='SELECT refused'){res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error_code:'PRIVATE_UPSTREAM_DETAIL',message:'PRIVATE_UPSTREAM_DETAIL'}));return;}
  if(['/agent/search-dlc-tables','/agent/inspect-ck-subjects-by-table'].includes(req.url)){res.writeHead(lookupStatus,{'content-type':'application/json'});res.end(JSON.stringify(lookupResponse.status==='success'||lookupResponse.audit_id?lookupResponse:{...lookupResponse,rows:[{private:23*19}],sql:'SYNTHETIC_PRIVATE_SQL',token:'SYNTHETIC_PRIVATE_TOKEN'}));return;}
  res.writeHead(200,{'content-type':'application/json'});
@@ -171,6 +176,8 @@ try{
   for (const name of ['validate_sql_for_user', 'run_query_for_user']) {
    assert.equal(tools.find(tool => tool.name === name).inputSchema.properties.all_nodes.type, 'boolean');
   }
+  assert.equal(payload(await p.call('validate_sql_for_user',{sql,all_nodes:false})).status,'success');
+  assert.equal(Object.hasOwn(requests.at(-1), 'all_nodes'), false);
   assert.equal(payload(await p.call('validate_sql_for_user',{sql,all_nodes:true})).status,'success');
   assert.equal(requests.at(-1).all_nodes,true);
   const previousRunResult = runResult;

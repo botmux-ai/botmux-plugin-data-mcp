@@ -1111,7 +1111,7 @@ async function deliverQueryResult(caller, args, runtimeConfig) {
   }
   if (result?.status !== 'success') {
     const planFailure = queryPlanFailureMarkdown(result);
-    const failure = modelEgressContext.getStore()?.protected || planFailure
+    const failure = modelEgressContext.getStore()?.protected || planFailure || args.all_nodes === true
       ? { markdown: planFailure || userFailureMarkdown(result) } : deterministicDlcFailure(result, args);
     if (!failure) {
       if (store && Number.isSafeInteger(reservedVersion)) {
@@ -1731,7 +1731,7 @@ async function callDataMcpService(kind, caller, args, runtimeConfig, existingSto
     caller_captured_at: caller.capturedAt ?? null,
     sql,
     datasource,
-    ...(acceptsNodeScope && args.all_nodes !== undefined ? { all_nodes: args.all_nodes } : {}),
+    ...(acceptsNodeScope && args.all_nodes === true ? { all_nodes: true } : {}),
     ...(kind === 'validate' ? {
       execution_mode: executionMode,
     } : {}),
@@ -1823,9 +1823,10 @@ async function callSnapshotService(kind, caller, payload, runtimeConfig) {
     const serviceConfig = kind === 'searchSnapshot' ? hostRuntimeConfig : runtimeConfig;
     const socketPath = serviceSocketPath(serviceConfig);
     const maxBytes = isAudit ? ACCESS_AUDIT_MAX_BYTES : undefined;
+    const projection = kind === 'subjectsByTable' ? '?include_table_presence=true' : '';
     response = socketPath
-      ? await postJsonOverUnixSocket(socketPath, servicePath(kind), payload, serviceConfig, maxBytes)
-      : await postJsonOverUrl(serviceEndpoint(kind, serviceConfig), payload, serviceConfig, maxBytes);
+      ? await postJsonOverUnixSocket(socketPath, servicePath(kind) + projection, payload, serviceConfig, maxBytes)
+      : await postJsonOverUrl(serviceEndpoint(kind, serviceConfig) + projection, payload, serviceConfig, maxBytes);
   } catch (err) {
     if (isAudit && err?.message === 'data_mcp_service_response_too_large') {
       return accessAuditLimitReceipt(err.auditId);
