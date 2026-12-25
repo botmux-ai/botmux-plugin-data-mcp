@@ -14,6 +14,7 @@ export function queryPlanFailureMarkdown(failure = {}) {
     query_plan_run_limit_exceeded: '已使用',
     query_plan_not_found_or_expired: '已过期或不存在',
     query_plan_sql_mismatch: '与 SQL 不匹配',
+    query_plan_node_scope_mismatch: '与本次节点范围不匹配',
   };
   const planCode = failure?.issues?.[0]?.code;
   if (failure?.status === 'validation_error' && failure.result_class === 'policy_error'
@@ -59,6 +60,10 @@ export function userFailureMarkdown(failure = {}) {
     action = '请引用本卡片并要求检查 SQL、字段名或语法。';
   }
   const lines = ['# 数据请求未完成', `原因类别：${category}`, reason];
+  const failedNode = failure?.failed_node;
+  if (typeof failedNode === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.exec(failedNode)?.[0] === failedNode) {
+    lines.push(`失败节点：\`${failedNode}\`，本次未返回数据。`);
+  }
   if (detail) lines.push('诊断信息（仅向用户交付）：', ...detail.split('\n').map(line =>
     `> ${line.replaceAll('<', '&lt;').replaceAll('>', '&gt;').replace(/[\\`[\]()!]/g, '\\$&')}`));
   if (/^[A-Za-z0-9_.-]{1,128}$/.test(code)) lines.push(`错误编号：${code}`);

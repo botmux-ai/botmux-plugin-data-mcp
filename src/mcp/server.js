@@ -1,3 +1,4 @@
+import { querySourceFields } from '../result-agent/query-source.js';
 import { defaultSocketPath, resolveEnvFile } from '../compat-config.js';
 import { hasSensitiveProcessEnv } from '../process-env-security.js';
 import { safeChartStyleAudit } from '../result-agent/chart-styles.js';
@@ -1034,6 +1035,7 @@ function storableQueryResult(result, datasource) {
     limit_capped: result.limit_capped === true,
     quality_warnings: Array.isArray(result.quality_warnings) ? result.quality_warnings : [],
     result_context: result.result_context,
+    ...querySourceFields(result),
   };
 }
 
@@ -1109,7 +1111,7 @@ async function deliverQueryResult(caller, args, runtimeConfig) {
   }
   if (result?.status !== 'success') {
     const planFailure = queryPlanFailureMarkdown(result);
-    const failure = modelEgressContext.getStore()?.protected || planFailure
+    const failure = modelEgressContext.getStore()?.protected || planFailure || args.all_nodes === true
       ? { markdown: planFailure || userFailureMarkdown(result) } : deterministicDlcFailure(result, args);
     if (!failure) {
       if (store && Number.isSafeInteger(reservedVersion)) {
@@ -1681,6 +1683,15 @@ async function callDataMcpService(kind, caller, args, runtimeConfig, existingSto
       permission_scope: 'datasource',
     };
   }
+  const acceptsNodeScope = kind === 'validate' || kind === 'run';
+  if (args.all_nodes !== undefined && (!acceptsNodeScope || typeof args.all_nodes !== 'boolean')) {
+    return {
+      status: 'validation_error',
+      result_class: 'policy_error',
+      issues: [{ code: 'permission_denied', severity: 'error' }],
+      message: 'all_nodes 必须为布尔值，且仅用于查询校验和执行',
+    };
+  }
   const executionMode = kind === 'validate'
     ? (typeof args.execution_mode === 'string' ? args.execution_mode : 'single')
     : undefined;
@@ -1720,6 +1731,7 @@ async function callDataMcpService(kind, caller, args, runtimeConfig, existingSto
     caller_captured_at: caller.capturedAt ?? null,
     sql,
     datasource,
+    ...(acceptsNodeScope && args.all_nodes === true ? { all_nodes: true } : {}),
     ...(kind === 'validate' ? {
       execution_mode: executionMode,
     } : {}),
@@ -1811,9 +1823,10 @@ async function callSnapshotService(kind, caller, payload, runtimeConfig) {
     const serviceConfig = kind === 'searchSnapshot' ? hostRuntimeConfig : runtimeConfig;
     const socketPath = serviceSocketPath(serviceConfig);
     const maxBytes = isAudit ? ACCESS_AUDIT_MAX_BYTES : undefined;
+    const projection = kind === 'subjectsByTable' ? '?include_table_presence=true' : '';
     response = socketPath
-      ? await postJsonOverUnixSocket(socketPath, servicePath(kind), payload, serviceConfig, maxBytes)
-      : await postJsonOverUrl(serviceEndpoint(kind, serviceConfig), payload, serviceConfig, maxBytes);
+      ? await postJsonOverUnixSocket(socketPath, servicePath(kind) + projection, payload, serviceConfig, maxBytes)
+      : await postJsonOverUrl(serviceEndpoint(kind, serviceConfig) + projection, payload, serviceConfig, maxBytes);
   } catch (err) {
     if (isAudit && err?.message === 'data_mcp_service_response_too_large') {
       return accessAuditLimitReceipt(err.auditId);
@@ -2124,6 +2137,11 @@ function toolSchemas() {
   const defaultDatasource = datasourceIds[0];
   const requestedOutputsDescription = 'Only include chart when the user explicitly requests charts in their own words; do not add chart on your own.';
   const confirmedScope = 'Resolve the user\'s source, metric definition, business date/timezone, grain, status, units and coverage before this call. If candidates still have materially different meanings, stop and ask the user to resolve them; search ranking, priority and successful SQL validation do not confirm business correctness. Reuse an already confirmed plan. Asking why another table was not used requests an explanation, not permission to switch source/date meaning and rerun. ';
+  const allNodes = {
+    type: 'boolean',
+    default: false,
+    description: 'Run separately on all configured nodes. The service determines availability and eligible queries. Pass the same value to validation and execution. Rows are appended with their source. LIMIT, sorting and aggregates apply per node.',
+  };
   const tools = [
     {
       name: 'data_mcp_identity_probe',
@@ -2152,6 +2170,7 @@ function toolSchemas() {
         type: 'object',
         properties: {
           sql: { type: 'string' },
+          all_nodes: allNodes,
           datasource: { type: 'string', enum: datasourceIds, default: defaultDatasource },
           execution_mode: { type: 'string', enum: ['single', 'compare'], default: 'single' },
           repair_chain_id: { type: 'string', description: 'Reuse only when correcting the same failed SQL attempt.' },
@@ -2167,6 +2186,7 @@ function toolSchemas() {
         type: 'object',
         properties: {
           sql: { type: 'string' },
+          all_nodes: allNodes,
           datasource: { type: 'string', enum: datasourceIds, default: defaultDatasource },
           query_plan_id: { type: 'string' },
         },
@@ -2204,6 +2224,7 @@ function toolSchemas() {
           result_requirements: resultRequirementsSchema,
           analysis_detail: { type: 'string', enum: ['adaptive', 'brief'], default: 'adaptive',
             description: 'Use brief only when the user requests a concise answer: one direct answer plus material caveats; no repeated findings/sections or tables. Adaptive preserves full analysis structure. Does not change model thinking, output-token budget or requested files.' },
+          all_nodes: allNodes,
           datasource: { type: 'string', enum: datasourceIds, default: defaultDatasource },
           query_plan_id: { type: 'string' },
           empty_result_reason: { type: 'string', minLength: 1, maxLength: 500, pattern: '\\S',

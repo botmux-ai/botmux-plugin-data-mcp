@@ -1,3 +1,5 @@
+import { lstatSync, mkdirSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { DirectReplyError, assertOutboundFile, prepareCardText } from './direct-lark-reply.js';
 import { isBoundScheduleCaller } from './scheduled-caller.js';
 const CAPABILITY = 'result_delivery_receipt_only_v1';
@@ -27,6 +29,15 @@ export function prepareHostResultDelivery(caller, delivery, pluginHome) {
       : file?.filename !== undefined ? { name: file.filename } : {}),
   }));
   if (files.length > 6) throw new DirectReplyError('direct_reply_attachment_failed');
+  if (!files.length) {
+    // The host resolves this directory even when the first handoff is text-only.
+    if (typeof pluginHome !== 'string' || !isAbsolute(pluginHome)) {
+      throw new DirectReplyError('direct_reply_attachment_failed');
+    }
+    const outbound = join(pluginHome, 'outbound');
+    mkdirSync(outbound, { recursive: true, mode: 0o700 });
+    if (!lstatSync(outbound).isDirectory()) throw new DirectReplyError('direct_reply_attachment_failed');
+  }
   const prepared = prepareCardText(typeof delivery.markdown === 'string' ? delivery.markdown.trim() : '');
   return {
     content: [{ type: 'text', text: JSON.stringify({ status: 'submitted', deliveryId: delivery.deliveryId }) }],

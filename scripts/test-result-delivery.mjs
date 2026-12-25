@@ -21,6 +21,8 @@ const botmuxLog = join(root, 'botmux.jsonl');
 const sentinel = 'CONFIDENTIAL_BUSINESS_ROW_7319';
 const modelOutput = '受控分析结果：合成记录。';
 const observedModelInputs = [];
+assert(userFailureMarkdown({error_code:'datasource_unreachable',failed_node:'node_1_2'}).includes('node_1_2'));
+assert(!userFailureMarkdown({error_code:'datasource_unreachable',failed_node:'SYNTHETIC UNEXPECTED LABEL'}).includes('SYNTHETIC UNEXPECTED LABEL'));
 let modelSawSentinel = false;
 let modelSawAuth = false;
 let modelSawLimitEvidence = false;
@@ -50,6 +52,22 @@ const runResult = {
     { name: 'stat_date', type: 'Date' }, { name: 'amount', type: 'UInt64' }, { name: 'secret', type: 'String' },
   ], { datasource: 'sample-warehouse' }),
 };
+
+const syntheticNodeLabels = ['node_1_1', 'node_1_2'];
+const syntheticNodeColumn = '_source_node';
+const nodeColumn = { name: syntheticNodeColumn, type: 'String' };
+const scopedRunResult = {
+  ...runResult,
+  source_nodes: syntheticNodeLabels,
+  source_node_column: syntheticNodeColumn,
+  columns: [...runResult.columns, nodeColumn],
+  rows: runResult.rows.map((row, index) => ({ ...row, [syntheticNodeColumn]: syntheticNodeLabels[index] })),
+  result_context: canonicalContext([
+    { name: 'stat_date', type: 'Date' }, { name: 'amount', type: 'UInt64' },
+    { name: 'secret', type: 'String' }, nodeColumn,
+  ], { datasource: 'sample-warehouse' }),
+};
+let receivedNodeScope = false;
 
 const dlcFailureResult = {
   status: 'error', result_class: 'policy_error', datasource: 'dlc',
@@ -102,6 +120,7 @@ const serviceServer = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result)); return;
     }
     const classifiedFailures = {
+      qplan_node_diagnostic: {error_code:'datasource_unreachable',failed_node:'node_1_2'},
       qplan_sql_diagnostic: {error_code:'ck_47',result_class:'ck_query_error',quality_warnings:['Unknown identifier PRIVATE_FIELD in db.orders']},
       qplan_permission_diagnostic: {error_code:'permission_denied',issues:[{message:'SELECT denied on private_db.orders'}]},
       qplan_timeout_diagnostic: {error_code:'query_timeout',message:'PRIVATE_TIMEOUT_DETAIL'},
@@ -115,10 +134,11 @@ const serviceServer = createServer((req, res) => {
       res.end(JSON.stringify({ status: 'error', message: 'PRIVATE_CONDITION_TRUE', error_code: 'query_failed' }));
       return;
     }
+    if (requestBody.all_nodes === true) receivedNodeScope = true;
     const responseBody = requestBody.query_plan_id === 'qplan_dlc_failure'
       ? dlcFailureResult : runResult;
     res.writeHead(200, { 'content-type': 'application/json', 'x-request-id': 'req_delivery_fixture' });
-    res.end(JSON.stringify(responseBody));
+    res.end(JSON.stringify(requestBody.all_nodes === true ? scopedRunResult : responseBody));
   });
 });
 await new Promise(resolve => serviceServer.listen(0, '127.0.0.1', resolve));
@@ -232,7 +252,7 @@ const responses = await runPlugin([
     name: 'deliver_query_result_for_user',
     arguments: {
       sql: 'SELECT amount FROM fixture', datasource: 'sample-warehouse',
-      query_plan_id: 'qplan_internal', requested_outputs: ['analysis'], question: '汇总', analysis_detail: 'brief', queryOrigin: 'stored_result',
+      query_plan_id: 'qplan_internal', all_nodes: true, requested_outputs: ['analysis'], question: '汇总', analysis_detail: 'brief', queryOrigin: 'stored_result',
     },
     _meta: { botmuxTrustedCaller: caller },
   },
@@ -286,6 +306,12 @@ if (queryCount !== 2) throw new Error(`each delivery must query exactly once; go
 const freshExecutionFact='数据执行事实：本次已由数据服务实际执行查询；当前处理的是这次查询的返回结果。';
 const storedExecutionFact='数据执行事实：本次续分析使用已保存结果，未为这次续分析重新执行查询。';
 assert.equal(observedModelInputs.length,2);
+assert.equal(receivedNodeScope,true);
+const nodeManifest = observedModelInputs.find(input => input.manifest.source_node_column)?.manifest;
+assert.equal(nodeManifest?.source_node_column,syntheticNodeColumn);
+assert.deepEqual(nodeManifest?.source_nodes,syntheticNodeLabels);
+assert(!analysisVisible.includes(syntheticNodeColumn));
+assert(!analysisVisible.includes(syntheticNodeLabels[0]));
 for(const input of observedModelInputs) {
   assert(input.question.includes(freshExecutionFact));
   assert(!input.question.includes(storedExecutionFact));
@@ -492,6 +518,7 @@ const protectedCaller = { ...caller, requestUserUnionId: 'on_host_protected', tu
 const sendsBeforeHost = botmuxRecords().length;
 const protectedReplies = await runPlugin([{
   name: 'deliver_query_result_for_user', arguments: { sql: 'SELECT amount FROM fixture', datasource: 'sample-warehouse', query_plan_id: 'protected-host-plan',
+    all_nodes: true,
     requested_outputs: ['analysis', 'excel', 'chart'], question: 'return the synthetic analysis and file' },
   _meta: { botmuxTrustedCaller: protectedCaller },
 }], { DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only', BOTMUX_PLUGIN_ID: 'data-mcp-test-clone', DATA_MCP_ENABLED_DATASOURCES: 'dlc,sample-warehouse' });
@@ -517,6 +544,7 @@ assert.equal(queryCount,queriesBeforeOriginFollowup,'continuation must not issue
 assert.equal(observedModelInputs.length,inputsBeforeOriginFollowup+1);
 assert(observedModelInputs.at(-1).question.includes(storedExecutionFact));
 assert.equal(observedModelInputs.at(-1).manifest.datasource,'sample-warehouse');
+assert.deepEqual(observedModelInputs.at(-1).manifest.source_nodes,syntheticNodeLabels);
 assert(!observedModelInputs.at(-1).question.includes(freshExecutionFact));
 assert(observedModelInputs.at(-1).question.includes('synthetic follow-up'));
 for(const response of [protectedReplies[0],protectedContinuation[0]])
@@ -541,6 +569,26 @@ for(const [plan,category,detail] of [
   const card=replies[0].result._meta.botmuxHostDelivery;
   assert.equal(card.readPolicy,'receipt-only');assert(card.markdown.includes(category));assert(card.markdown.includes(detail));
   assert(!JSON.stringify(replies[0].result.content).includes(detail));
+}
+for (const readPolicy of ['legacy', 'receipt-only']) {
+  const receiptOnly = readPolicy === 'receipt-only';
+  const nodeCaller = {
+    ...(receiptOnly ? protectedCaller : caller),
+    turnId: 'om_synthetic_node_' + (receiptOnly ? 'protected' : 'legacy'),
+  };
+  const latestBefore = botmuxRecords().length;
+  const [reply] = await runPlugin([{
+    name: 'deliver_query_result_for_user',
+    arguments: {sql:'SELECT amount FROM fixture',query_plan_id:'qplan_node_diagnostic',
+      all_nodes:true, empty_result_reason:'Synthetic empty result'},
+    _meta: {botmuxTrustedCaller: nodeCaller},
+  }], {DATA_MCP_RESULT_DELIVERY_READ_POLICY:readPolicy});
+  const cardBody = receiptOnly ? reply.result._meta?.botmuxHostDelivery?.markdown : latestSend()?.content;
+  const requests = botmuxRecords().slice(latestBefore);
+  assert.equal(requests.filter(record => record.args[0] === 'send').length, receiptOnly ? 0 : 1);
+  if (receiptOnly) assert.equal(requests.length, 0);
+  assert.match(cardBody, /node_1_2/);
+  assert(!JSON.stringify(reply.result.content).includes('node_1_2'));
 }
 for (const [query_plan_id, sql] of [
   ['qplan_throwif_true', 'SELECT throwIf(sum(amount) > 1000000) FROM fixture'],

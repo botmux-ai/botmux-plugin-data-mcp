@@ -1,3 +1,4 @@
+import { querySourceFields } from './query-source.js';
 import { deactivateUntrustedUrls } from './reply-tolerance.js';
 import { combineQuantitativeAudit } from './quantitative-audit.js';
 import { createQuantitativeTaskRunner } from './quantitative-task.js';
@@ -376,6 +377,7 @@ function resultEnvelope(result, resultContext) {
       limit_capped: result.limit_capped === true,
       quality_warnings: Array.isArray(result.quality_warnings) ? result.quality_warnings : [],
       context,
+      ...querySourceFields(result),
     },
     columns,
     rows,

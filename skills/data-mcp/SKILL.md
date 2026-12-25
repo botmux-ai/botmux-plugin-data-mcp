@@ -185,6 +185,12 @@ When the user describes a metric, topic, or business object instead of a table:
    explicit fields and meaningful aliases, and disclose any limit or preview.
    Do not silently discard detail required for the user's comparison.
 5. Call `validate_sql_for_user` first.
+   When the user requests all configured nodes, set `all_nodes: true` both here and
+   on the query execution tool. The service decides whether the source and SQL
+   support this option. Rows are appended with their origin. LIMIT, sorting,
+   and aggregates apply separately on each node. Keep the provenance when
+   explaining the result and use `responding_node` when present for an ordinary
+   query. A node failure leaves the query without a complete result.
    Known validation failures retain fixed safe guidance and allowlisted
    `failure_stage`, `probe_query_id`, `http_status`, `ck_error_code`,
    `ck_error_name`, `elapsed_ms` and `retryable` diagnostics when the active protocol exposes them.
