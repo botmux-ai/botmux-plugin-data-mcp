@@ -185,6 +185,12 @@ When the user describes a metric, topic, or business object instead of a table:
    explicit fields and meaningful aliases, and disclose any limit or preview.
    Do not silently discard detail required for the user's comparison.
 5. Call `validate_sql_for_user` first.
+   When the user requests all configured nodes, set `all_nodes: true` both here and
+   on the query execution tool. The service decides whether the source and SQL
+   support this option. Rows are appended with their origin. LIMIT, sorting,
+   and aggregates apply separately on each node. Keep the provenance when
+   explaining the result and use `responding_node` when present for an ordinary
+   query. A node failure leaves the query without a complete result.
    Known validation failures retain fixed safe guidance and allowlisted
    `failure_stage`, `probe_query_id`, `http_status`, `ck_error_code`,
    `ck_error_name`, `elapsed_ms` and `retryable` diagnostics when the active protocol exposes them.
@@ -467,11 +473,11 @@ registered at all in single-model mode. Tool availability, not model-authored
 arguments, is the authoritative mode signal.
 - `refresh_metadata_snapshot`: accepts no model arguments and forwards only a host-injected `schedule_creator` owner/task/app identity to refresh the fixed dictionary snapshot. In receipt-only mode its response retains the refresh status, schema-checked snapshot metadata, fixed diagnostic codes and Gateway-derived audit context. It never returns rows, credentials, upstream audit echoes or free-text errors. Unknown diagnostic codes become `metadata_snapshot_refresh_error`; malformed success metadata becomes `metadata_snapshot_receipt_invalid`, not successful completion. Do not repeat an unknown refresh; verify the existing run and its matching signed version first.
 - `search_metadata_snapshot`: searches the verified signed current snapshot for candidate tables, fields, partitions, and definitions; snapshot failures stop the workflow and never fall back online. Ranking preserves priority first, then query coverage and field relevance; metric ties prefer dws, while attribute ties prefer dim then dwd. Broad searches return at most three result rows per source/backend/database/table family; naming a table or qualified table removes this family cap (the requested result limit still applies). `_df/_di/_hi` records with equivalent field metadata may share one display result with `sibling_tables`; `sibling_metadata` preserves each alternative's table name, table comment and full path. Differing field definitions, field comments, classifications or priorities remain separate candidates and count against the same family cap; unsuffixed tables are independent. Display grouping never proves interchangeable table grain. Source and backend identities are never interchangeable. `matched_rows` counts matches before diversification. Chinese subject-plus-metric queries may match an intervening qualifier only when both components occur within one metadata item (or the name/comment of the same column); this is lexical recall, not proof of business equivalence. Refine a truncated search and validate the chosen table and definition before querying data.
-- `inspect_ck_subjects_by_table`: returns bounded access holders for explicit tables from the caller's configured entry point.
+- `inspect_ck_subjects_by_table`: returns bounded access holders for explicit tables. When multiple nodes are configured, checks each node and reports which nodes are missing the table.
 - `inspect_ck_resources_by_subject`: returns bounded resources for explicit accounts/roles and includes direct/inherited members for requested roles.
 - `audit_ck_default_role_baseline`: schedule-only default-role baseline using the task creator's trusted identity.
 
-All three inspection results are explicitly marked `scope=single_endpoint`: they describe the entry-point node view, not cluster-global fact. The deployment union-id allowlist applies only to these three tools. It must not gate normal query, export, metadata refresh, or metadata search tools. A trusted `schedule_creator` turn with an owner identity may use the tools; ownerless scheduled/CLI work must fail closed.
+Read the returned `scope` for all three inspection tools. With `configured_cluster`, the result covers the nodes listed in `observed_nodes`; check the verdict and any node errors before drawing a conclusion. With `single_endpoint`, the result describes only the entry-point node and supports no conclusion about other nodes. The deployment union-id allowlist applies only to these three tools. It must not gate normal query, export, metadata refresh, or metadata search tools. A trusted `schedule_creator` turn with an owner identity may use the tools; ownerless scheduled/CLI work must fail closed.
 Successful fixed-template inspection responses remain visible in dual receipt-only mode as permission metadata. The result Agent remains the path for business rows.
 
 For scheduled data access, trusted identity and turn provenance must agree: `callerSource=schedule_creator` requires `turnId=schedule:<taskId>:<turn>` with an exact task-id match, while any `schedule:` turn without `schedule_creator` is rejected. Do not retry or rewrite a rejected mismatched turn; wait for an isolated turn or use a separate topic session.

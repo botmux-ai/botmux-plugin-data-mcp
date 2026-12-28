@@ -13,7 +13,7 @@ const ACCESS_AUDIT_FIELDS = new Set([
   'differences', 'system_tables_projection', 'system_tables_schema_fingerprint',
   'system_tables_metadata_fingerprint', 'system_tables_distributed_fingerprint',
   'has_column_grants', 'error_code', 'node_errors', 'inconclusive_subjects', 'resource_metadata_anomalies',
-  'identical_nodes', 'node_fingerprints', 'results_omitted', 'node_results_omitted',
+  'identical_nodes', 'node_fingerprints', 'results_omitted', 'node_results_omitted', 'table_presence',
 ]);
 const ACCESS_AUDIT_ERROR_CODES = new Set([
   'access_audit_incomplete', 'access_inspection_incomplete', 'access_inspection_metadata_incomplete',
@@ -34,6 +34,8 @@ const ACCESS_AUDIT_NODE_ERROR_FIELDS = new Set([
 ]);
 const ACCESS_AUDIT_DIFFERENCE_FIELDS = new Set(['item', 'present_on', 'missing_on']);
 const ACCESS_AUDIT_PRESENCE_FIELDS = new Set(['database', 'table', 'kind', 'present_on', 'missing_on']);
+const TABLE_NODE_FIELDS = new Set(['database', 'table', 'node', 'status', 'engine']);
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
 const AUDIT_NODE_ID = /^node_[1-9][0-9]{0,2}_[1-9][0-9]{0,2}$/;
 
 function hasOnlyFields(value, allowed) {
@@ -126,13 +128,29 @@ function accessAuditBody(name, body) {
         && entry.kind === (entry.present_on.length ? 'partial_presence' : 'orphan_grant'))) return false;
     if (body.resource_metadata_anomalies.length && body.verdict !== 'partial') return false;
   }
+  if (body.table_presence !== undefined) {
+    if (!name.endsWith('_subjects_by_table') || !safeArray(body.target_tables, table => typeof table === 'string')
+      || !unique(body.target_tables) || body.target_tables.length < 1 || body.target_tables.length > 50
+      || !safeArray(body.table_presence, entry =>
+        hasOnlyFields(entry, TABLE_NODE_FIELDS)
+        && [entry.database, entry.table].every(value =>
+          typeof value === 'string' && IDENTIFIER.exec(value)?.[0] === value)
+        && body.target_tables.includes(`${entry.database}.${entry.table}`) && nodeId(entry.node)
+        && (entry.status === 'present'
+          ? typeof entry.engine === 'string' && IDENTIFIER.exec(entry.engine)?.[0] === entry.engine
+          : ['missing', 'unknown'].includes(entry.status) && entry.engine === null)
+        && (entry.status !== 'unknown' || body.verdict === 'inconclusive'))) return false;
+    const coverage = new Set(body.table_presence.map(entry => `${entry.node}:${entry.database}.${entry.table}`));
+    if (coverage.size !== nodes.size * body.target_tables.length || coverage.size !== body.table_presence.length
+      || (body.verdict === 'consistent' && body.table_presence.some(entry => entry.status !== 'present'))) return false;
+  }
   if (body.inconclusive_subjects !== undefined && !safeArray(body.inconclusive_subjects, entry =>
     hasOnlyFields(entry, ACCESS_AUDIT_SUBJECT_FIELDS) && Object.values(entry).every(auditScalar))) return false;
   if (body.node_errors !== undefined && !safeArray(body.node_errors, entry =>
     hasOnlyFields(entry, ACCESS_AUDIT_NODE_ERROR_FIELDS) && Object.values(entry).every(auditScalar)
       && (nodeId(entry.node) || entry.node === 'all' || (cluster && entry.node === 'cluster'))
       && typeof entry.reason === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(entry.reason))) return false;
-  const nested = new Set([baseline ? 'anomalies' : 'results', 'node_results', 'differences', 'inconclusive_subjects', 'node_errors', 'resource_metadata_anomalies', 'identical_nodes', 'node_fingerprints']);
+  const nested = new Set([baseline ? 'anomalies' : 'results', 'node_results', 'differences', 'inconclusive_subjects', 'node_errors', 'resource_metadata_anomalies', 'identical_nodes', 'node_fingerprints', 'table_presence']);
   if (!Object.entries(body).every(([key, value]) => nested.has(key) || auditScalar(value)
     || safeArray(value, entry => typeof entry === 'string'))) return false;
   if (body.status === 'success') return body.node_errors === undefined && body.error_code === undefined;

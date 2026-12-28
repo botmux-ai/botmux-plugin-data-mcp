@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, lstatSync, writeFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +11,11 @@ const before = process.env.PATH;
 const caller = { source: 'gateway_meta', requestLarkAppId: 'cli_fixture', requestUserUnionId: 'on_fixture',
   senderType: 'user', turnId: 'om_fixture', hostCapabilities: ['result_delivery_receipt_only_v1'] };
 try {
-  mkdirSync(join(home, 'outbound'));
+  const firstReply = { deliveryId: `data-result-error-${randomUUID()}`, markdown: 'Synthetic first reply' };
+  assert.equal(existsSync(join(home, 'outbound')), false);
+  const firstResult = prepareHostResultDelivery(caller, firstReply, home);
+  assert.equal(firstResult._meta.botmuxHostDelivery.markdown, firstReply.markdown);
+  assert(lstatSync(join(home, 'outbound')).isDirectory());
   // A protected handoff must not need any sending executable or credentials.
   process.env.PATH = join(home, 'no-executables');
   const file = join(home, 'outbound', 'result.xlsx'); writeFileSync(file, 'SYNTHETIC_EXCEL');
