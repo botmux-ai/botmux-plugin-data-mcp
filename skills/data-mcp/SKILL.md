@@ -372,38 +372,55 @@ resending.
 
 ## Write to Feishu in dual mode
 
-Use these two exceptions only when the current trusted human explicitly asks
-in this turn to create a Feishu Doc or Base, or append rows to an existing
-Base table from this query. They cover interactive writes only. They exclude
+Use these two exceptions only for an explicit request from the current trusted
+human to create a Feishu Doc or Base, or append rows to an existing Base table
+from a query result. A reply to a clarification can continue that request
+when it is clearly the same task, requester and conversation. They exclude
 scheduled tasks, updates to existing rows or documents, and permission changes
 on existing resources. Keep the caller-bound query identity. Use the bot's
 configured Feishu identity for the attachment and write operations. Stop if
 the deployment blocks access, and never switch credentials to bypass it.
 
 1. Use protected delivery for the workbook (`.xlsx`) or Word file (`.docx`).
-   Use the export tool for direct Excel and the result Agent for Word. Record
-   the submission start time and request a filename with a non-sensitive
-   timestamp unique to this task.
+   For a new query, use the export tool for direct Excel and the result Agent
+   for Word. If the requester first saw a result and then explicitly asks to
+   write it, use `continue_query_result_for_user` with `requested_outputs`
+   set to `["excel"]` or `["document"]` to deliver a fresh file from the current
+   caller-bound result. The active result must be unambiguous and available.
+   If it cannot be reused, report that and stop without requerying or fetching
+   an older attachment. Record the new submission start time and request a
+   filename with a non-sensitive timestamp unique to this task.
    Wait for `delivered` for the current operation before looking up the file.
-   With `lark-cli im +threads-messages-list`, inspect only file metadata in
-   the current topic. Across relevant pages, require exactly one attachment
-   from this bot, sent after this task's submission, with the expected name
-   and type. If the Word name cannot be set, match this bot, the submission
-   time and the `.docx` type, still requiring exactly one match. Stop if there
-   is no match, more than one, or provenance cannot be verified. Do not inspect
-   any result card body or download messages in bulk.
-2. Use `lark-cli im +messages-resources-download` with the matched message ID
+2. In a topic, use `lark-cli im +threads-messages-list` for the current topic.
+   In a private chat or group without a topic, use
+   `lark-cli im +chat-messages-list` with the current `--chat-id` and set
+   `--start` to the submission start time in ISO 8601. In both commands, use
+   JSON output and `--jq` to select only `msg_type == "file"` and project only message ID,
+   creation time, sender ID, filename and file key, plus pagination fields.
+   Extract the filename and key from file metadata without returning raw
+   content or nested replies. Omit `--download-resources`. Apply the same
+   filter on each page. Require exactly one file from this bot, sent after the
+   submission start time, with the expected name and type. If the Word name
+   cannot be set, use the same sender and time checks with `.docx` as the only type.
+   Stop if the match is missing, ambiguous or unverifiable.
+3. Use `lark-cli im +messages-resources-download` with the matched message ID
    and file key. Store only that attachment in a private per-task temporary
    directory. Keep it out of model context, tool output and logs.
-3. **Create a Doc or Base.** Pass the file unchanged to `lark-cli drive +import`
+4. **Create a Doc or Base.** Pass the file unchanged to `lark-cli drive +import`
    with type `docx` or `bitable` and a private destination. Do not open, preview
    or parse it. Confirm the import completed. If a grant is needed, use
    `lark-cli drive +member-add` only for the current requester, with their
    verified identity for this app and the minimum needed permission. Follow the
    CLI confirmation requirements for grants. Verify the requester's access
    before sending the link.
-4. **Append to an existing Base table.** Verify both the requester and bot
-   have edit access to the exact table and intended fields. Check column
+5. **Append to an existing Base table.** Verify both the requester and bot
+   have edit access to the exact table and intended fields. Use
+   `lark-cli drive permission.members auth --type bitable --action edit`
+   with the target `--token`, once as the verified requester (`--as user`)
+   and once as the configured bot (`--as bot`). Verify any narrower
+   permissions on the table and fields separately. If access
+   cannot be established, stop and explain the missing proof or permission.
+   For a missing grant, ask the owner to grant edit access. Check column
    names and field types. Ask for the duplicate key if the user has not
    specified it. A local script alone may read the workbook, check the key
    for duplicates in the input and target, create new records, then read back
@@ -412,7 +429,7 @@ the deployment blocks access, and never switch credentials to bypass it.
    an incompatible mapping. Capture command output and errors inside the
    script. Expose only fixed status or comparison results, with no row values
    or keys in replies, logs or model-written commands.
-5. Use the installed `lark-cli` command's `--help` for exact syntax and
+6. Use the installed `lark-cli` command's `--help` for exact syntax and
    paginate when needed. If a write or verification is uncertain, report the
    known outcome and stop. Do not automatically repeat the query, import,
    append or grant. Delete the temporary attachment and any derived files on
@@ -489,9 +506,12 @@ The plugin MCP server exposes:
   about the current caller-bound result without querying again. A quoted result
   card requires a new caller-authorized query as described above. Pass only the user's
   follow-up text and explicit `requested_outputs`. Never invent or pass a
-  result id, user identity, app id, or session id. If it returns a fixed
-  no-active-result status, treat the request as a new query. If the request is
-  ambiguous, ask the user once and default to the new-query workflow.
+  result id, user identity, app id, or session id. A
+  [Feishu write](#write-to-feishu-in-dual-mode) using an earlier result requires
+  an available, unambiguous active result. Stop without requerying if that
+  requirement fails. For other requests, a fixed no-active-result status means
+  treating the request as a new query. If ambiguous, ask the user once and
+  default to the new-query workflow.
 - `get_query_delivery_status_for_user`: no arguments. Read safe status for the
   current bound operation. The protected host may return only `status`. It
   does not run SQL or return result contents. When exposed,
