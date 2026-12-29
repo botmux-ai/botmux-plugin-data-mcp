@@ -419,15 +419,20 @@ the deployment blocks access, and never switch credentials to bypass it.
    CLI confirmation requirements for grants. Verify the requester's access
    before sending the link.
 5. **Append to an existing Base table.** Verify both the requester and bot
-   have edit access to the exact table and intended fields. Use
-   `lark-cli drive permission.members auth --type bitable --action edit`
-   with the target `--token`, once as the verified requester (`--as user`)
-   and once as the configured bot (`--as bot`). Verify any narrower
-   permissions on the table and fields separately. If access
-   cannot be established, stop and explain the missing proof or permission.
-   For a missing grant, ask the owner to grant edit access. Check column
-   names and field types. Ask for the duplicate key if the user has not
-   specified it. A local script alone may read the workbook, check the key
+   have edit access to the exact table and intended fields. For the
+   requester's Base access, first use `lark-cli drive +member-list --as bot`
+   with the target `--token` and `--type bitable`. Match the direct grant's
+   `member_type` and `member_id` to the requester's verified identity for
+   this app. Accept `edit` or `full_access`. If the command is unavailable
+   or the list cannot establish access, check the same token with
+   `lark-cli drive permission.members auth --type bitable --action edit --as user`.
+   Use that fallback only when this requester has already authorized user access.
+   Check the bot's own Base access independently with the same auth command
+   using `--as bot`. Confirm any narrower table and field permissions. If the
+   requester's access remains unverified, stop and ask the owner to grant the
+   requester edit access directly. If bot access is unverified, stop and
+   report it. Check column names and field types. Ask for the duplicate key
+   if the user has not specified it. A local script alone may read the workbook, check the key
    for duplicates in the input and target, create new records, then read back
    and compare the new records. Use the applicable `base +field-list`,
    `+record-list` and `+record-batch-create` commands. Stop on duplicate keys or
