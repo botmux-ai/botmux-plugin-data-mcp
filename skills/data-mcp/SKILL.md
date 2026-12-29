@@ -388,21 +388,26 @@ the deployment blocks access, and never switch credentials to bypass it.
    set to `["excel"]` or `["document"]` to deliver a fresh file from the current
    caller-bound result. The active result must be unambiguous and available.
    If it cannot be reused, report that and stop without requerying or fetching
-   an older attachment. Record the new submission start time and request a
-   filename with a non-sensitive timestamp unique to this task.
+   an older attachment. Before submission, record the start time and the exact
+   expected filename, including its extension. Request that name with a
+   non-sensitive timestamp and a unique random suffix for each submission.
    Wait for `delivered` for the current operation before looking up the file.
 2. In a topic, use `lark-cli im +threads-messages-list` for the current topic.
-   In a private chat or group without a topic, use
-   `lark-cli im +chat-messages-list` with the current `--chat-id` and set
-   `--start` to the submission start time in ISO 8601. In both commands, use
-   JSON output and `--jq` to select only `msg_type == "file"` and project only message ID,
-   creation time, sender ID, filename and file key, plus pagination fields.
+   In a private chat or ordinary group chat, use `lark-cli im +chat-messages-list`
+   with the current `--chat-id`. Use the thread listing for topic attachments.
+   Set chat listing's `--start` to the start of the submission minute in ISO
+   8601. Use message time only to narrow the search, allowing for the CLI's
+   minute precision. In both commands, use JSON output and `--jq` to select
+   only `msg_type == "file"` and project only message ID, creation time,
+   sender ID, filename and file key, plus pagination fields.
    Extract the filename and key from file metadata without returning raw
    content or nested replies. Omit `--download-resources`. Apply the same
-   filter on each page. Require exactly one file from this bot, sent after the
-   submission start time, with the expected name and type. If the Word name
-   cannot be set, use the same sender and time checks with `.docx` as the only type.
-   Stop if the match is missing, ambiguous or unverifiable.
+   filter on each page. Before any download, require exactly one file from
+   this bot in the matching time range with the exact expected filename and
+   type. This applies to both Excel and Word in all three conversation types.
+   Another requester can receive the same file type from this bot at the same
+   time. If the expected filename is unknown or the match is missing, ambiguous
+   or unverifiable, stop and explain the result.
 3. Use `lark-cli im +messages-resources-download` with the matched message ID
    and file key. Store only that attachment in a private per-task temporary
    directory. Keep it out of model context, tool output and logs.
