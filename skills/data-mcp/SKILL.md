@@ -123,7 +123,8 @@ or a larger returned total is not proof that a source answers the question.
 
 Use Feishu's native quote/reply. The host exposes only the result card's title
 as context; never read its result body, tables, images, attachments or protected
-cache, including with `quoted --raw`, history or direct APIs.
+cache through quotes, history or direct APIs. A quote does not authorize file
+recovery under [Write to Feishu in dual mode](#write-to-feishu-in-dual-mode).
 
 - For a comment or acknowledgement (for example, "this looks wrong" or "thanks"),
   reply directly. Do not run SQL merely because a result card was quoted.
@@ -226,23 +227,21 @@ When the user describes a metric, topic, or business object instead of a table:
      `deliver_query_result_for_user` is present, use it; rows, analysis,
      and files stay on the isolated result-Agent path. For analysis-only
      output, the tool directly delivers the result and returns a metadata-only
-     receipt. After `delivered=true`, do not send a second result, summary,
+     receipt. After confirmed delivery, do not send a second result, summary,
      table or attachment. Do not read the result with history, quoted, raw IM
-     APIs, cached files or other tools: this would put business data back in
-     the orchestration context. A successful receipt confirms transport, not successful model analysis.
+     APIs, cached files or other tools. The only file-retrieval exception is
+     [Write to Feishu in dual mode](#write-to-feishu-in-dual-mode).
+     A delivery receipt confirms transport only.
      Once the authoritative host status confirms this turn's protected final
      was delivered, that delivery is the final answer. Another
      `botmux send --response-kind final` replays the recorded protected message IDs; it
      does not publish the supplied text. If a necessary safe explanation of
-     degraded analysis remains, use `--response-kind auxiliary` without rows,
-     result summaries or files. Do not send another final merely to end the
-     turn. A pending/unknown receipt does not prove a final was delivered.
-     Also inspect get_query_delivery_status_for_user: analysis.status is
-     completed, degraded, or unknown. Degraded/unknown is not permission
-     to resend or requery. Report safe failure metadata without reading rows.
-     In protected mode, `host_status_required` means custody transfer, not
-     successful delivery: query `botmux_result_delivery_status` using its plugin
-     ID and delivery ID. Pending/unknown is not permission to resend;
+     degraded analysis or a Feishu write outcome remains, use
+     `--response-kind auxiliary` without rows, result summaries or files.
+     Check `get_query_delivery_status_for_user` for the current protected
+     operation. When a receipt returns `host_status_required` with a plugin ID
+     and delivery ID, pass them to `botmux_result_delivery_status`.
+     Pending or unknown status does not authorize resending or requerying;
    - for analysis when `deliver_query_result_for_user` is absent, this Bot is
      explicitly configured for single-model operation: use `run_query_for_user`
      for bounded analysis. Direct Excel exports still follow the export-tool
@@ -259,17 +258,19 @@ When the user describes a metric, topic, or business object instead of a table:
 
 When the CLI moves a Data MCP call into the background, its runtime notice is
 not a user-facing reply or proof of completion. If a progress update is useful,
-send a brief Chinese update with `botmux send`. End the waiting turn with
-exactly `BOTMUX_NOTHING_TO_SEND`. Do not append another summary or closing
-sentence in English or Chinese after the progress message; do not forward the
-runtime notice to the conversation. A background/submitted notice does not
-mean that the result has been delivered.
+send a brief Chinese update with `botmux send` without forwarding the runtime
+notice. For ordinary result delivery, end the waiting turn with exactly
+`BOTMUX_NOTHING_TO_SEND`. For an explicitly requested Feishu write, wait for
+safe delivery status while the current task remains active. If the task cannot
+continue, report the pending write without retrieving an attachment.
 
 When completion arrives, continue in Chinese and follow the mode-specific
-result-delivery rules above. If the host has already delivered the protected
-final, do not send its result, summary or attachments again, or issue another
-final just to close the turn. Only when the active mode requires the calling
-model to deliver the completed result should it send the Chinese final reply.
+result-delivery rules above. For an explicitly requested Feishu write, continue
+the same authorized task only after confirming delivery. If the host has
+already delivered the protected final, use auxiliary for the write outcome
+without repeating its result, summary or attachments. In other cases, send a
+Chinese final reply only when the active mode requires the calling model to
+deliver the completed result.
 
 When the user names a table directly:
 
@@ -308,12 +309,13 @@ You may report those exact statistics, but must not claim delivery until the
 send succeeds. Trusted scheduled runs use the task creator's identity and the
 task's current conversation; never supply caller/task/path overrides yourself.
 If access is denied, report it; do not copy into a broader readable directory.
-In dual mode the existing host receipt includes only `delivered`, `deliveryId`,
-`fileCount`, `messageIds`; it has no statistics. Reply “行数见文件卡片”, never infer
-missing numbers. Do not fetch rows just to restate counts. More than 8MiB fails:
-narrow the scope or validate separate batches, never quietly truncate.
-On delivery failure/unknown, check the original conversation before submitting
-a new plan; do not automatically repeat execution or delivery.
+In protected dual mode, export submission returns `{"status":"submitted"}`.
+Use `get_query_delivery_status_for_user` to check delivery. The protected
+receipts expose no message IDs, file keys, paths, or row counts. Once delivered,
+refer the user to the file card for the row count. More than 8MiB fails. Narrow
+the scope or validate separate batches without silently truncating. On failure
+or unknown delivery, report safe status without automatically requerying or
+resending.
 
 1. For analysis, charts and custom analytical artifacts, single-model mode
    returns the validated query result to the calling model. Dual-model mode
@@ -349,10 +351,12 @@ a new plan; do not automatically repeat execution or delivery.
    complete-source map stage once before starting a fresh internal task with
    validated evidence. Keep the original absolute deadline. Every chunk must
    finish before final products; partial chunks are not a complete answer.
-6. The outer model receives only safe status and receipts for business results in dual mode. It must
-   not read result text, exported files or the protected cache. Missing host
-   protection fails closed. Results stay in the original trusted conversation;
-   its members can see the delivered contents.
+6. The outer model receives only safe status and receipts for protected delivery.
+   It must not read result text, exported files or the protected cache. The
+   same-task attachment handling in
+   [Write to Feishu in dual mode](#write-to-feishu-in-dual-mode) applies only to
+   the explicitly requested write. Missing host protection fails closed.
+   Chat results stay in the original trusted conversation.
 7. Unquoted follow-ups reuse the current caller-bound result through
    `continue_query_result_for_user`, without another query. Explicitly quoted
    result cards follow the new-query workflow above instead. Failure or unknown
@@ -366,7 +370,57 @@ a new plan; do not automatically repeat execution or delivery.
    codes; never request raw credentials or upstream result bodies, and never
    retry an ambiguously completed plan.
 
-## Safety Rules
+## Write to Feishu in dual mode
+
+Use these two exceptions only when the current trusted human explicitly asks
+in this turn to create a Feishu Doc or Base, or append rows to an existing
+Base table from this query. They cover interactive writes only. They exclude
+scheduled tasks, updates to existing rows or documents, and permission changes
+on existing resources. Keep the caller-bound query identity. Use the bot's
+configured Feishu identity for the attachment and write operations. Stop if
+the deployment blocks access, and never switch credentials to bypass it.
+
+1. Use protected delivery for the workbook (`.xlsx`) or Word file (`.docx`).
+   Use the export tool for direct Excel and the result Agent for Word. Record
+   the submission start time and request a filename with a non-sensitive
+   timestamp unique to this task.
+   Wait for `delivered` for the current operation before looking up the file.
+   With `lark-cli im +threads-messages-list`, inspect only file metadata in
+   the current topic. Across relevant pages, require exactly one attachment
+   from this bot, sent after this task's submission, with the expected name
+   and type. If the Word name cannot be set, match this bot, the submission
+   time and the `.docx` type, still requiring exactly one match. Stop if there
+   is no match, more than one, or provenance cannot be verified. Do not inspect
+   any result card body or download messages in bulk.
+2. Use `lark-cli im +messages-resources-download` with the matched message ID
+   and file key. Store only that attachment in a private per-task temporary
+   directory. Keep it out of model context, tool output and logs.
+3. **Create a Doc or Base.** Pass the file unchanged to `lark-cli drive +import`
+   with type `docx` or `bitable` and a private destination. Do not open, preview
+   or parse it. Confirm the import completed. If a grant is needed, use
+   `lark-cli drive +member-add` only for the current requester, with their
+   verified identity for this app and the minimum needed permission. Follow the
+   CLI confirmation requirements for grants. Verify the requester's access
+   before sending the link.
+4. **Append to an existing Base table.** Verify both the requester and bot
+   have edit access to the exact table and intended fields. Check column
+   names and field types. Ask for the duplicate key if the user has not
+   specified it. A local script alone may read the workbook, check the key
+   for duplicates in the input and target, create new records, then read back
+   and compare the new records. Use the applicable `base +field-list`,
+   `+record-list` and `+record-batch-create` commands. Stop on duplicate keys or
+   an incompatible mapping. Capture command output and errors inside the
+   script. Expose only fixed status or comparison results, with no row values
+   or keys in replies, logs or model-written commands.
+5. Use the installed `lark-cli` command's `--help` for exact syntax and
+   paginate when needed. If a write or verification is uncertain, report the
+   known outcome and stop. Do not automatically repeat the query, import,
+   append or grant. Delete the temporary attachment and any derived files on
+   exit, including on failure. Report only confirmed completion, status or
+   the verified link, and ask the user to check numbers and formatting,
+   including blank rows and numeric columns imported as text.
+
+## Database Safety Rules
 
 1. Do not perform destructive operations: no `DROP`, `TRUNCATE`, `DELETE`,
    partition deletion, or irreversible writes.
@@ -426,8 +480,8 @@ The plugin MCP server exposes:
   The tool executes one validated plan once, gives rows/schema/context to the
   internal result Agent, and delivers Agent-authored analysis and requested
   Excel/PDF/chart/document artifacts. Do not use it for unchanged detail exports.
-  The current protocol directly delivers the result, returning only status,
-  delivery/message IDs and artifact counts. The historical `model_handoff`,
+  The protected protocol submits the result for direct delivery and exposes
+  safe status only. The historical `model_handoff`,
   `final_markdown` and local attachment-path handoff are retired. Never resend
   a delivered result or inspect its body from the orchestration model. Never
   replace the result with a protected result-access or download-entry card.
@@ -438,15 +492,15 @@ The plugin MCP server exposes:
   result id, user identity, app id, or session id. If it returns a fixed
   no-active-result status, treat the request as a new query. If the request is
   ambiguous, ask the user once and default to the new-query workflow.
-- `get_query_delivery_status_for_user`: no arguments; inspect only the current
-  caller/app/session/result-version bound delivery status, IDs, counts and
-  allowlisted analysis outcome (completed/degraded/unknown and safe error category).
-  result_agent_result_incomplete or result_agent_context_budget_exceeded means
-  analysis was blocked; delivered only confirms the explanatory message reached
-  the user. Do not retry the SQL or read raw results to work around the gate.
-  It does not query SQL or return the result body. Use this instead of
-  history/quoted/raw API readback. Pending/unknown/unavailable is not evidence
-  that nothing was sent and must not trigger an automatic resend or requery.
+- `get_query_delivery_status_for_user`: no arguments. Read safe status for the
+  current bound operation. The protected host may return only `status`. It
+  does not run SQL or return result contents. When exposed,
+  `result_agent_result_incomplete` or `result_agent_context_budget_exceeded`
+  means analysis was blocked. `delivered` confirms transport only. Use this
+  instead of history, quotes or raw API readback. Only the confirmed
+  `delivered` state permits the narrow metadata lookup in
+  [Write to Feishu in dual mode](#write-to-feishu-in-dual-mode).
+  Pending, unknown or unavailable must not trigger an automatic resend or requery.
 - `inspect_registered_resources_for_user`: explicit read-only resource diagnosis
   only, no arguments. Requires the current Gateway-verified human and private
   bot channel; inspects only signed resource checkpoints for the active result
@@ -494,7 +548,11 @@ history/quoted/API reads, filesystem access, other credentials and forwarded
 messages can disclose results again. A deployment must independently enforce
 and test these ingress paths before claiming that business data cannot enter
 the orchestration model. Do not use business-card readback as acceptance
-evidence; inspect bodies and files only inside the approved trusted boundary.
+evidence. [Write to Feishu in dual mode](#write-to-feishu-in-dual-mode) permits
+only the current attachment's direct import or scripted append. That workflow
+can hold plaintext temporarily where local tools can access it. The restrictions
+on inspection and script output are workflow rules. Use this exception only
+where those rules are acceptable for the data.
 
 
 ### Large result analysis in dual-model mode
@@ -515,4 +573,4 @@ Large results may be compressed before the protected worker IPC boundary and sto
 
 ## Host-controlled model-mode switch
 
-The default is single-model mode. The administrator selects `DATA_MCP_MODEL_MODE=single|dual` in the MCP process environment; `dual` is an explicit test opt-in. Use actual registered tools as the authority, never infer the mode from previous turns, endpoint configuration, or model-written arguments. In single mode, validated new query rows intentionally enter the calling model for analysis and artifact creation. Do not access earlier protected dual-model messages, files, or cached results after a switch. In dual mode, continue to enforce receipt-only delivery and never auto-fallback to raw result access on errors. Configuration changes require an idle session/MCP reload before claiming the new tool set is active.
+The default is single-model mode. The administrator selects `DATA_MCP_MODEL_MODE=single|dual` in the MCP process environment; `dual` is an explicit test opt-in. Use actual registered tools as the authority, never infer the mode from previous turns, endpoint configuration, or model-written arguments. In single mode, validated new query rows intentionally enter the calling model for analysis and artifact creation. Do not access earlier protected dual-model messages, files, or cached results after a switch. In dual mode, use receipt-only delivery, with only the explicit attachment handling described in [Write to Feishu in dual mode](#write-to-feishu-in-dual-mode). Never fall back to raw result access on errors. Configuration changes require an idle session/MCP reload before claiming the new tool set is active.
