@@ -281,6 +281,7 @@ async function runNativeResultTaskImpl(options,lifetime) {
         const pinned = await resolvePrivateModelAddress(config.endpoint.hostname, undefined, {
           testException: options.runtimeConfig.value('DATA_MCP_RESULT_MODEL_TEST_EXCEPTION'),
           onTestExceptionUsed: options.onTestExceptionUsed,
+          deadlineMs: config.deadlineMs, signal: queueAbort.signal,
         });
         check();
         if (res.destroyed || req.aborted) { finishProvider('cancelled'); return; }
@@ -293,6 +294,7 @@ async function runNativeResultTaskImpl(options,lifetime) {
         audit.modelAttemptCount++;
         const upstream = transport(target, {
           method: 'POST', lookup: pinnedModelLookup(pinned.address, pinned.family),
+          ...(pinned.dohUsed ? { agent: false } : {}),
           headers: { 'content-type': 'application/json', 'content-length': body.length,
             ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) },
           ...(target.protocol === 'https:' ? { servername: target.hostname } : {}),

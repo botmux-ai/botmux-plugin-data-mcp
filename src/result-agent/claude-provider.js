@@ -244,7 +244,8 @@ export async function handleClaudeInference(payload, res, context) {
   const request = imageRequest?.payload ?? converted, body = Buffer.from(JSON.stringify(request));
   if (body.length > MAX_BYTES) throw invalid();
   const pinned = await resolvePrivateModelAddress(config.endpoint.hostname, undefined, {
-    testException: runtimeConfig.value('DATA_MCP_RESULT_MODEL_TEST_EXCEPTION'), onTestExceptionUsed: context.onTestExceptionUsed });
+    testException: runtimeConfig.value('DATA_MCP_RESULT_MODEL_TEST_EXCEPTION'), onTestExceptionUsed: context.onTestExceptionUsed,
+    deadlineMs: config.deadlineMs });
   check(); if (res.destroyed) return;
   const measurement = timing.provider(body, imagePayload(request), request);
   let ended = false, timer, upstream, status, abortResponse, slot;
@@ -268,6 +269,7 @@ export async function handleClaudeInference(payload, res, context) {
     audit.modelAttemptCount++;
     upstream = (config.endpoint.protocol === 'https:' ? httpsRequest : httpRequest)(config.endpoint, {
       method: 'POST', lookup: pinnedModelLookup(pinned.address, pinned.family),
+      ...(pinned.dohUsed ? { agent: false } : {}),
       headers: { 'content-type': 'application/json', 'content-length': body.length,
         ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) },
       ...(config.endpoint.protocol === 'https:' ? { servername: config.endpoint.hostname } : {}),

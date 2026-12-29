@@ -584,7 +584,6 @@ try {
   await new Promise((resolve, reject) => pinnedHttpServer.close(error => error ? reject(error) : resolve()));
 }
 for (const answers of [
-  [{ address: '198.18.0.1', family: 4 }],
   [{ address: [10, 2, 3, 4].join('.'), family: 4 }, { address: '8.8.8.8', family: 4 }],
   [],
 ]) {
@@ -700,7 +699,7 @@ if (parseResultModelTestException(
 const httpModule = (await import('node:http')).default;
 const dnsModule = (await import('node:dns/promises')).default;
 const {syncBuiltinESMExports} = await import('node:module');
-const {runInternalResultAgent} = await import('../src/result-agent/runtime.js');
+const {postModelAttempt, runInternalResultAgent} = await import('../src/result-agent/runtime.js');
 const realRequest=httpModule.request, realLookup=dnsModule.lookup;
 const runtimeHost='synthetic-runtime.example'; let runtimeRequests=0, exceptionEvents=0;
 const runtimeConfig={DATA_MCP_RESULT_MODEL_ENDPOINT:`http://${runtimeHost}/v1/chat/completions`,DATA_MCP_RESULT_MODEL_ALLOWED_HOSTS:runtimeHost,DATA_MCP_RESULT_MODEL:'synthetic-runtime-network',DATA_MCP_RESULT_MODEL_TOKENIZE_ENDPOINT:`http://${runtimeHost}/tokenize`,DATA_MCP_RESULT_CLI_BIN:installFakeNativeCli(root,`http://127.0.0.1:${modelAddress.port}/model`)};
@@ -723,6 +722,148 @@ try {
   const accepted=await runInternalResultAgent(runtimeOptions);
   if(accepted.audit.status!=='succeeded'||runtimeRequests!==1||exceptionEvents!==1)throw new Error('runtime test exception was not applied and audited');
 } finally {httpModule.request=realRequest;dnsModule.lookup=realLookup;syncBuiltinESMExports();}
+
+// Exercise the real DoH parser and model dispatch with synthetic DNS responses
+// and a local HTTP responder. No query leaves this process.
+const originalFetch = globalThis.fetch;
+const dohHost = 'synthetic-doh.example';
+const localModel = createServer((_request, response) => jsonResponse(response, { ok: true }));
+await new Promise(resolve => localModel.listen(0, '127.0.0.1', resolve));
+try {
+  const privateAddress = '10.37.41.53';
+  const changedAddress = '172.23.47.59';
+  const secret = 'synthetic-model-key';
+  const modelBody = JSON.stringify({ prompt: 'synthetic protected model data' });
+  const resultError = { message: 'result_model_network_not_private' };
+  const fakeIps = [{ address: '198.18.42.1', family: 4 }, { address: '198.19.42.1', family: 4 }];
+  let systemAnswers = [{ address: privateAddress, family: 4 }, { address: 'fd00::42', family: 6 }];
+  let lookedUpHost = dohHost;
+  let dohCalls = [];
+  const modelRequests = [];
+  const rr = (data, type = 1, owner = dohHost) => ({ name: owner + '.', type, TTL: 60, data });
+  const dnsJson = (type, answers = [], fields = {}) => Response.json({
+    Status: 0, TC: false, Question: { name: dohHost + '.', type },
+    ...(answers.length ? { Answer: answers } : {}),
+    ...fields,
+  });
+  let resolver = type => dnsJson(type, type === 1 ? [rr(privateAddress)] : []);
+  dnsModule.lookup = async (hostname, ...args) => hostname === lookedUpHost ? systemAnswers : realLookup(hostname, ...args);
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url.href.split('?')[0], 'https://dns.alidns.com/resolve');
+    assert.deepEqual(Array.from(url.searchParams.keys()), ['name', 'type']);
+    assert.equal(url.searchParams.get('name'), dohHost);
+    assert.deepEqual(options.headers, { accept: 'application/dns-json' });
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.body, undefined);
+    const type = Number(url.searchParams.get('type'));
+    dohCalls.push({ type, signal: options.signal });
+    return resolver(type, options.signal);
+  };
+  httpModule.request = function(url, options, callback) {
+    if (url.hostname !== lookedUpHost) return realRequest.call(this, url, options, callback);
+    options.lookup(lookedUpHost, { all: true }, (error, addresses) => {
+      assert.ifError(error);
+      assert.equal(addresses.length, 1);
+      modelRequests.push({ pinned: addresses[0], agent: options.agent });
+    });
+    assert.equal(options.headers.authorization, 'Bearer ' + secret);
+    return realRequest.call(this, new URL(`http://127.0.0.1:${localModel.address().port}/`), options, callback);
+  };
+  syncBuiltinESMExports();
+  const run = (overrides = {}) => postModelAttempt({
+    endpoint: new URL(`http://${lookedUpHost}/tokenize`), apiKey: secret,
+    requestTimeoutMs: 5_000, deadlineMs: Date.now() + 5_000, ...overrides,
+  }, modelBody, { value: () => undefined }, undefined, 'tokenize');
+  const assertQueries = () => assert.deepEqual(dohCalls.map(call => call.type).sort((a, b) => a - b), [1, 28]);
+  const rejected = async (label, respond, overrides, expected = resultError) => {
+    const start = modelRequests.length;
+    resolver = respond;
+    dohCalls = [];
+    await assert.rejects(run(overrides), expected, label);
+    assert.equal(modelRequests.length, start, label + ' dispatched a model request');
+    assertQueries();
+    assert(dohCalls.every(call => call.signal.aborted), label + ' left DoH work running');
+  };
+
+  assert.deepEqual((await run()).data, { ok: true });
+  assert.equal(dohCalls.length, 0);
+  assert.deepEqual(modelRequests.at(-1), { pinned: { address: privateAddress, family: 4 }, agent: undefined });
+  systemAnswers = fakeIps;
+  assert.deepEqual((await run()).data, { ok: true });
+  assertQueries();
+  assert.deepEqual(modelRequests.at(-1), { pinned: { address: privateAddress, family: 4 }, agent: false });
+
+  dohCalls = [];
+  resolver = type => dnsJson(type, type === 1
+    ? [rr('synthetic-alias.example.', 5), rr(changedAddress, 1, 'synthetic-alias.example')]
+    : [rr('fd15::42', 28)]);
+  assert.deepEqual((await run()).data, { ok: true });
+  assertQueries();
+  assert.deepEqual(modelRequests.at(-1), { pinned: { address: changedAddress, family: 4 }, agent: false });
+
+  resolver = type => dnsJson(type, type === 28 ? [rr('fd15::42', 28)] : []);
+  assert.deepEqual((await run()).data, { ok: true });
+  assert.deepEqual(modelRequests.at(-1), { pinned: { address: 'fd15::42', family: 6 }, agent: false });
+
+  for (const [label, respond] of [
+    ['empty', type => dnsJson(type)],
+    ['public in combined answers', type => dnsJson(type, type === 1 ? [rr(privateAddress)] : [rr('2001:db8::53', 28)])],
+    ['public in one family', type => dnsJson(type, type === 1 ? [rr(privateAddress), rr('203.0.113.53')] : [])],
+    ['fake IP from DoH', type => dnsJson(type, type === 1 ? [rr('198.19.5.9')] : [])],
+    ['malformed address', type => dnsJson(type, type === 1 ? [rr('10.37.41.999')] : [])],
+    ['wrong address family', type => dnsJson(type, type === 1 ? [rr('fd15::42')] : [])],
+    ['IPv4 loopback', type => dnsJson(type, type === 1 ? [rr('127.42.1.1')] : [])],
+    ['IPv6 loopback', type => dnsJson(type, type === 28 ? [rr('::1', 28)] : [])],
+    ['unrelated owner', type => dnsJson(type, type === 1 ? [rr(privateAddress, 1, 'unrelated.example')] : [])],
+    ['cyclic alias', type => dnsJson(type, type === 1 ? [rr(dohHost + '.', 5), rr(privateAddress)] : [])],
+    ['invalid JSON', () => new Response('{invalid')],
+    ['invalid answer shape', type => dnsJson(type, [], { Answer: null })],
+    ['truncated DNS', type => dnsJson(type, [], { TC: true })],
+    ['DNS failure in one family', type => type === 1 ? dnsJson(type, [rr(privateAddress)]) : dnsJson(type, [], { Status: 2 })],
+    ['HTTPS failure', () => new Response('', { status: 500 })],
+    ['redirect', () => Response.redirect('https://synthetic-redirect.example/')],
+    ['oversized body', () => new Response(' '.repeat(32 * 1024))],
+    ['failed transport', () => { throw new Error('synthetic resolver transport diagnostic'); }],
+  ]) {
+    await rejected(label, respond);
+  }
+
+  const hang = (_type, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  await rejected('DoH short timeout', hang);
+  const start = Date.now();
+  await rejected('existing model deadline', hang, { deadlineMs: start + 250 },
+    { message: /^(result_agent_timeout|result_model_network_not_private)$/ });
+  assert(Date.now() - start < 1_500, 'DoH did not stop within the existing deadline');
+
+  for (const addresses of [
+    [...fakeIps, { address: privateAddress, family: 4 }],
+    [...fakeIps, { address: '203.0.113.53', family: 4 }],
+  ]) {
+    const requestCount = modelRequests.length;
+    dohCalls = [];
+    systemAnswers = addresses;
+    await assert.rejects(run(), resultError);
+    assert.equal(dohCalls.length, 0);
+    assert.equal(modelRequests.length, requestCount);
+  }
+
+  dohCalls = [];
+  lookedUpHost = fakeIps[0].address;
+  systemAnswers = fakeIps;
+  const requestCount = modelRequests.length;
+  await assert.rejects(run(), resultError);
+  assert.equal(dohCalls.length, 0, 'an IP literal must not be sent to DoH');
+  assert.equal(modelRequests.length, requestCount);
+} finally {
+  httpModule.request = realRequest;
+  dnsModule.lookup = realLookup;
+  globalThis.fetch = originalFetch;
+  syncBuiltinESMExports();
+  await new Promise((resolve, reject) => localModel.close(error => error ? reject(error) : resolve()));
+}
 
 const warningEnvFile = join(root, 'test-exception-warning.env');
 writeFileSync(warningEnvFile, [
