@@ -377,9 +377,13 @@ human to create a Feishu Doc or Base, or append rows to an existing Base table
 from a query result. A reply to a clarification can continue that request
 when it is clearly the same task, requester and conversation. They exclude
 scheduled tasks, updates to existing rows or documents, and permission changes
-on existing resources. Keep the caller-bound query identity. Use the bot's
-configured Feishu identity for the attachment and write operations. Stop if
-the deployment blocks access, and never switch credentials to bypass it.
+on existing resources. Keep the caller-bound query identity. Default to the
+configured bot identity (`--as bot`) for Feishu attachment and write operations.
+Only if the host returns `lark_tool_bot_identity_withheld`, use the current
+verified requester's identity (`--as user`) throughout the Lark CLI workflow.
+If user authorization is missing, request only the needed scopes with
+`botmux auth request` and wait for approval. Stop on other permission errors
+without changing identity.
 
 1. Use protected delivery for the workbook (`.xlsx`) or Word file (`.docx`).
    For a new query, use the export tool for direct Excel and the result Agent
@@ -404,7 +408,8 @@ the deployment blocks access, and never switch credentials to bypass it.
    content or nested replies. Omit `--download-resources`. Apply the same
    filter on each page. Before any download, require exactly one file from
    this bot in the matching time range with the exact expected filename and
-   type. This applies to both Excel and Word in all three conversation types.
+   type, even when listing as the requester. This applies to both Excel and
+   Word in all three conversation types.
    Another requester can receive the same file type from this bot at the same
    time. If the expected filename is unknown or the match is missing, ambiguous
    or unverifiable, stop and explain the result.
@@ -413,39 +418,47 @@ the deployment blocks access, and never switch credentials to bypass it.
    directory. Keep it out of model context, tool output and logs.
 4. **Create a Doc or Base.** Pass the file unchanged to `lark-cli drive +import`
    with type `docx` or `bitable` and a private destination. Do not open, preview
-   or parse it. Confirm the import completed. If a grant is needed, use
-   `lark-cli drive +member-add` only for the current requester, with their
-   verified identity for this app and the minimum needed permission. Follow the
-   CLI confirmation requirements for grants. Verify the requester's access
-   before sending the link.
-5. **Append to an existing Base table.** Verify both the requester and bot
-   have edit access to the exact table and intended fields. For the
-   requester's Base access, first use `lark-cli drive +member-list --as bot`
+   or parse it. Confirm the import completed. In user mode, create the file
+   in the requester's private Drive under their ownership. Skip collaborator
+   grants. For a bot import, use `lark-cli drive +member-add` if the requester
+   needs access. Grant only the minimum permission to their verified identity
+   for this app. Follow CLI confirmation requirements and verify access before
+   sending the link.
+5. **Append to an existing Base table.** In user mode, verify the requester's
+   edit access only, using
+   `lark-cli drive permission.members auth --type bitable --action edit --as user`.
+   In bot mode, verify both identities. For the requester's Base access,
+   first use `lark-cli drive +member-list --as bot`
    with the target `--token` and `--type bitable`. Match the direct grant's
    `member_type` and `member_id` to the requester's verified identity for
    this app. Accept `edit` or `full_access`. If the command is unavailable
-   or the list cannot establish access, check the same token with
+   or a successful list cannot establish access, check the same token with
    `lark-cli drive permission.members auth --type bitable --action edit --as user`.
-   Use that fallback only when this requester has already authorized user access.
-   Check the bot's own Base access independently with the same auth command
-   using `--as bot`. Confirm any narrower table and field permissions. If the
-   requester's access remains unverified, stop and ask the owner to grant the
-   requester edit access directly. If bot access is unverified, stop and
-   report it. Check column names and field types. Ask for the duplicate key
-   if the user has not specified it. A local script alone may read the workbook, check the key
-   for duplicates in the input and target, create new records, then read back
-   and compare the new records. Use the applicable `base +field-list`,
-   `+record-list` and `+record-batch-create` commands. Stop on duplicate keys or
-   an incompatible mapping. Capture command output and errors inside the
-   script. Expose only fixed status or comparison results, with no row values
-   or keys in replies, logs or model-written commands.
+   This read-only check requires existing requester authorization and does not
+   change the write identity.
+   In bot mode, check the bot's own Base access independently with the same
+   auth command using `--as bot`. Stop if that check fails. If the requester's
+   access remains unverified, stop and ask the owner to grant the requester
+   edit access directly. Confirm edit access to the exact table and intended
+   fields. Check column names and field types. Ask for the duplicate key if the user
+   has not specified it. A local script alone may read the workbook, check the
+   key for duplicates in the input and target, create new records, then read
+   back and compare the new records under the selected identity. Use the
+   applicable `base +field-list`, `+record-list` and `+record-batch-create` commands.
+   Stop on duplicate keys or an incompatible mapping. Capture command output
+   and errors inside the script. Expose only fixed status or comparison
+   results, with no row values or keys in replies, logs or model-written commands.
 6. Use the installed `lark-cli` command's `--help` for exact syntax and
    paginate when needed. If a write or verification is uncertain, report the
    known outcome and stop. Do not automatically repeat the query, import,
    append or grant. Delete the temporary attachment and any derived files on
-   exit, including on failure. Report only confirmed completion, status or
-   the verified link, and ask the user to check numbers and formatting,
-   including blank rows and numeric columns imported as text.
+   exit, including on failure. Send the write outcome and verified link with
+   `botmux send --response-kind auxiliary` in the original conversation. Send
+   one brief auxiliary notice for a failed or incomplete write as well.
+   Count the notice as sent only when the response confirms success and
+   includes a `messageId`. `submitted` alone does not confirm delivery. Ask
+   the user to check numbers and formatting, including blank rows and numeric
+   columns imported as text.
 
 ## Database Safety Rules
 
