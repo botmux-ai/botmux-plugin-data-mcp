@@ -169,6 +169,7 @@ export async function postModelAttempt(config, body, runtimeConfig, onTestExcept
     const operation=(async()=>{
       const pinned=await resolvePrivateModelAddress(config.endpoint.hostname,undefined,{
         testException:runtimeConfig.value('DATA_MCP_RESULT_MODEL_TEST_EXCEPTION'),onTestExceptionUsed,
+        deadlineMs:absoluteDeadline,signal:controller.signal,
       });
       requireTime(config);
       if(controller.signal.aborted) throw abortError();
@@ -180,6 +181,7 @@ export async function postModelAttempt(config, body, runtimeConfig, onTestExcept
           headers:{'content-type':'application/json','content-length':Buffer.byteLength(body),
             ...(config.apiKey?{authorization:`Bearer ${config.apiKey}`}:{})},
           lookup:pinnedModelLookup(pinned.address,pinned.family),
+          ...(pinned.dohUsed?{agent:false}:{}),
           ...(config.endpoint.protocol==='https:'?{servername:config.endpoint.hostname}:{}),
         },res=>{
           if(config.failOnHttpHeaders && (res.statusCode < 200 || res.statusCode >= 300)) {
