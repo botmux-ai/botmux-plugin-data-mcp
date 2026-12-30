@@ -14,6 +14,8 @@ export const ANALYSIS_HELPER_GUIDE = [
   '```python',
   "comparison = dm.compare('15.00', '10.00')",
   '```',
+  'Optional judge compares ordered periods and can summarize trends, amount drivers, weekdays or a standard. Pass ratio components for weighted rates.',
+  "Example: dm.judge([{'period':'A','amount':10},{'period':'B','amount':11}], 'amount')",
   "chart: for a native chart, use format='vega-lite' and pass the complete figure to dm.render_reply(chart_spec=figure) so it emits the required vega-lite code fence. When writing Markdown yourself, put figure['spec_json'] verbatim inside a fenced code block tagged vega-lite. format='image' with path keeps the image option.",
   '```python',
   "figure = dm.chart(rows, 'day', ['amount'], kind='line', format='vega-lite')",
