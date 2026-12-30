@@ -6,19 +6,32 @@ import hashlib
 import json
 import re
 import sys
-from light_numbers import NumericSources, replace_unmatched, remove_omissions
+from light_numbers import CHART, UNMATCHED_MARK, NumericSources, mark_unmatched
 
-POLICY = 'numeric-source-v2'
+POLICY = 'numeric-source-v3'
+
+
+TRUNCATED = '\n\n正文过长，已截断。'
 
 
 def truncate(text, limit=50000):
-    if len(text) <= limit:
-        return text
-    notice = '\n\n正文过长，已截断。'
-    prefix = text[:limit-len(notice)]
+    # Use the same UTF-16 budget as the host, including astral characters.
+    encoded = text.encode('utf-16-le', errors='surrogatepass')
+    if len(encoded) <= 2 * limit:
+        return text, False
+    prefix = encoded[:2 * (limit-len(TRUNCATED))].decode('utf-16-le', errors='ignore')
+    for block in CHART.finditer(text):
+        if block.start() < len(prefix) < block.end():
+            prefix = prefix[:block.start()]
+            break
     prefix = re.sub(r'https?://[^\s<>\x22\x60\\\])}]*$', '', prefix, flags=re.I)
     prefix = re.sub(r'[+-]?[0-9][0-9,.]*(?:[%元万亿KM]|万元|亿元)?$', '', prefix)
-    return prefix + notice
+    for length in range(len(UNMATCHED_MARK) - 1, 0, -1):
+        if prefix.endswith(UNMATCHED_MARK[:length]) and re.search(r'[0-9%％元万亿KM]$', prefix[:-length]):
+            # Keep the original token and its annotation together at the boundary.
+            prefix = re.sub(r'[+−-]?[0-9][0-9,.]*(?:[ \t]*[%％元万亿KM]+)?$', '', prefix[:-length])
+            break
+    return prefix, True
 
 
 def source_table(envelope):
@@ -39,7 +52,7 @@ def verify(request):
     envelope, text = request['envelope'], request['candidate']
     if not isinstance(text, str):
         raise ValueError('candidate')
-    text = truncate(text)
+    text, input_cut = truncate(text)
     sources = NumericSources(envelope['rows'])
     source_count = len(sources.values)
     for output in request.get('execution_outputs', []):
@@ -47,20 +60,9 @@ def verify(request):
     fallback = not text.strip()
     if fallback:
         text = source_table(envelope)
-    # Native charts are rendered resources, not visible JSON/configuration text.
-    # Keep the ordinary renderer protocol; chart data are outside this check.
-    resources = list(request.get('resource_urls', []))
-    blocks = []
-    def protect(match):
-        marker = '\ufdd0chart_' + chr(65 + len(blocks)) + '\ufdd1'
-        blocks.append((marker, match[0]))
-        resources.append(marker)
-        return marker
-    text = re.sub(r'```(?:vega-lite|vegalite)[ \t]*\r?\n[\s\S]*?\n```', protect, text)
-    text, unmatched = replace_unmatched(text, sources, resources)
-    text = remove_omissions(text, [marker for marker, _ in blocks])
-    for marker, block in blocks:
-        text = text.replace(marker, block)
+    has_chart = CHART.search(text) is not None
+    text, marker_ends, details = mark_unmatched(text, sources, request.get('resource_urls', []))
+    unmatched = len(marker_ends)
     errors = [{'kind': 'narrative', 'code': 'unbound_quantitative_text'}] if unmatched else []
     if fallback: errors.append({'kind': 'candidate', 'code': 'no_deliverable_content'})
     incomplete = request.get('execution_incomplete') is True
@@ -73,20 +75,24 @@ def verify(request):
     notices = []
     if incomplete_source:
         notices.append('结果不完整或完整性未确认，仅基于已返回行。')
-    parts = []
     checked = sources.checked - unmatched
-    if unmatched:
-        parts.append(f'有 {unmatched} 个数字无法与查询结果核对，已从正文删除')
-    if not checked and (blocks or request.get('raster_chart') is True):
-        parts.append('图片数据未经程序核对' if request.get('raster_chart') is True else '图表数据未经程序核对')
-    if parts:
-        notices.append('；'.join(parts) + '。')
-    footer = ''.join('\n\n' + notice for notice in notices)
-    text = truncate(text, 50000-len(footer)) + footer
+    if not checked and (has_chart or request.get('raster_chart') is True):
+        notices.append('图片数据未经程序核对。' if request.get('raster_chart') is True else '图表数据未经程序核对。')
+
+    def footer(count):
+        report = [f'有 {count} 个数字未能核对，已在正文标注。'] if count else []
+        return ''.join('\n\n' + notice for notice in [*notices, *report])
+
+    # Reserve space for the larger count and report only annotations visible after the cut.
+    final_body, output_cut = truncate(text, 50000 - len(footer(unmatched)) - (len(TRUNCATED) if input_cut else 0))
+    if input_cut and output_cut:
+        final_body, _ = truncate(text, 50000 - len(footer(unmatched)))
+    visible = sum(end <= len(final_body) for end in marker_ends)
+    text = final_body + (TRUNCATED if input_cut or output_cut else '') + footer(visible)
     kinds = (['source'] if source_count else []) + (['execution'] if request.get('execution_outputs') else [])
     digest = hashlib.sha256('\n'.join(str(v) for v in sorted(sources.values)).encode()).hexdigest()
     return {'policy': POLICY, 'status': 'partial' if errors or incomplete_source else 'verified' if sources.checked else 'not_applicable',
-            'markdown': text, 'checked_count': sources.checked - unmatched, 'omitted_count': unmatched, 'omitted_types': sources.omitted_types, 'errors': errors,
+            'markdown': text, 'checked_count': sources.checked - unmatched, 'unmatched_count': unmatched, 'unmatched_types': sources.unmatched_types, 'unmatched_details': details, 'errors': errors,
             'source_audit': {'kinds': kinds, 'count': len(sources.values), 'hash': digest}}
 
 

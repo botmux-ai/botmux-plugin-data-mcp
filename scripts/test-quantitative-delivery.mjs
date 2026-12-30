@@ -74,7 +74,17 @@ const server=createServer(async(req,res)=>{
   error.message+=`; synthetic controller request ${req.method} ${req.url}: ${Buffer.byteLength(body)} bytes, aborted=${req.aborted}, destroyed=${req.destroyed}`;
   throw error;
  }
- calls++;assert(request.prompt.includes('generate the final user-facing Markdown as reply.md'));
+ calls++;
+ const repairing=request.prompt.includes('one private numerical repair');
+ if(repairing && mode==='repair_success'){
+  const executionScript=calculation+'pending=json.loads(Path("repair.json").read_text())\nassert pending["issues"][0]["number"]=="0.53"\nassert "合计 0.53" in pending["issues"][0]["context"]\nassert "结论保留" in pending["candidate"]\nprint(total)';
+  res.end(JSON.stringify({replyFile:'合计 5.30。结论保留。',executionScript}));return;
+ }
+ if(repairing && mode==='repair_worse'){
+  res.end(JSON.stringify({replyFile:'合计 87654.32。占比 65.43%。结论保留。',executionScript:calculation}));
+  return;
+ }
+ assert(request.prompt.includes('generate the final user-facing Markdown as reply.md'));
  assert(request.prompt.includes("Compute a percentage as a ratio and convert it to percent exactly once at output (either multiply by 100 or use a percent format such as {:.2%}, never both)."),"actual CLI task must carry single percentage conversion guidance with verification on or off");
  assert(request.prompt.includes("Unless the user asks otherwise, display amounts rounded to 2 decimal places while computing with full precision."),"actual CLI task must carry amount display guidance with verification on or off");
  assert(request.prompt.includes("Preserve original values, nulls, dimensions and completeness; retain full precision during computation."),"actual CLI task must preserve computation precision with verification on or off");
@@ -90,7 +100,8 @@ const server=createServer(async(req,res)=>{
  if(mode==='count_missing')reply='共 9 个工作日。8 天反超。最高为 9.90。结论保留。';
  if(mode==='count_source'){executionScript=undefined;reply=`近6天记录数：${queryCountValue} 条。共 ${queryTotalValue} 行。结论保留。`;}
  if(mode==='computed')reply='合计 5.30。日均 2.65。标准差 0.55。环比 52.38%。结论保留。';
- if(mode==='wrong'||mode==='wrong_no_diagnostic')reply='合计 0.53。结论保留。';
+ if(['wrong','wrong_no_diagnostic','repair_success','repair_worse'].includes(mode))reply='合计 0.53。结论保留。';
+ if(mode==='repair_success')executionScript=undefined;
  if(mode==='foreign_execution')reply='合计 5.30。结论保留。';
  if(mode==='no_execution'){executionScript=undefined;reply='合计 5.30。结论保留。';}
  if(mode==='percent_bad')reply='占比 0.3962%。结论保留。';
@@ -122,10 +133,10 @@ async function run(name='deliver_query_result_for_user',gate=true,pluginHome=hom
  let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
  const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',code=>{try{assert.equal(code,0);assert(!err.includes(sentinel));resolve(out.trim().split('\n').map(JSON.parse));}catch(e){reject(e);}})});
  child.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{query_plan_id:'qplan_synthetic',sql:'SELECT fixture',question:'查看合成结果',requested_outputs:['analysis']},_meta:{botmuxTrustedCaller:actor}}})+'\n');
- const reply=(await done)[0];replies.push(JSON.stringify(reply));return reply;
+ const reply=(await done)[0];replies.push(JSON.stringify(reply?.result?.content));return reply;
 }
 try{
- for(mode of ['good','computed','count_printed','count_missing','count_source','wrong','wrong_no_diagnostic','no_execution','foreign_execution','percent_bad','percent_good','table','table_note','model_table_note','file_only','retry_file','retry_print','helper_table','sparse_table','model_draft','qualitative','empty','cli_retry','cli_crash']){
+ for(mode of ['good','computed','count_printed','count_missing','count_source','wrong','wrong_no_diagnostic','no_execution','foreign_execution','percent_bad','percent_good','table','table_note','model_table_note','file_only','retry_file','retry_print','helper_table','sparse_table','model_draft','qualitative','empty','cli_retry','cli_crash','repair_success','repair_worse']){
   const caseHome=mode==='wrong_no_diagnostic'?join(root,'unavailable-diagnostics'):home;
   if(mode==='wrong_no_diagnostic'){
    mkdirSync(join(caseHome,'active-results-v1'),{recursive:true,mode:0o700});
@@ -135,21 +146,28 @@ try{
   const visible=JSON.stringify(result.result.content);assert(!visible.includes(sentinel));assert(!visible.includes('5.30'));assert(!visible.includes(root));
   const delivery=result.result._meta?.botmuxHostDelivery;assert(delivery);
   if(mode==='cli_crash')assert(delivery.markdown.includes('错误编号'));
+  else if(mode==='repair_success'){
+   assert.equal(delivery.markdown,'合计 5.30。结论保留。');
+   assert(!visible.includes('5.30'));assert(!visible.includes('0.53'));
+  }
+  else if(mode==='repair_worse'){
+   assert(delivery.markdown.includes('0.53（未核对）'));assert(!delivery.markdown.includes('87654.32'));
+  }
   else if(['wrong','wrong_no_diagnostic','no_execution','foreign_execution','percent_bad','model_draft'].includes(mode)){
-   assert(delivery.markdown.includes('个数字无法与查询结果核对，已从正文删除'));assert(delivery.markdown.includes('结论保留'));assert(!delivery.markdown.includes('错误编号'));
-   assert(!delivery.markdown.includes(mode.startsWith('wrong')?'0.53':mode==='model_draft'?'87654.32':['no_execution','foreign_execution'].includes(mode)?'5.30':'0.3962'));
+   assert(delivery.markdown.includes('个数字未能核对，已在正文标注'));assert(delivery.markdown.includes('结论保留'));assert(!delivery.markdown.includes('错误编号'));
+   const token=mode.startsWith('wrong')?'0.53':mode==='model_draft'?'87654.32':['no_execution','foreign_execution'].includes(mode)?'5.30':'0.3962%';
+   assert(delivery.markdown.includes(token+'（未核对）'));assert(!visible.includes(token));
   }else if(mode==='count_printed'){for(const text of ['共 2 个工作日','1 天反超','最高为 3.20'])assert(delivery.markdown.includes(text),text);}
   else if(mode==='count_source'){assert(delivery.markdown.includes(`近6天记录数：${queryCountValue} 条。共 ${queryTotalValue} 行。`));assert(!delivery.markdown.includes('无法核对'));assert(!visible.includes(String(queryCountValue)));}
-  else if(mode==='count_missing'){assert(!delivery.markdown.includes('工作日'));assert(!delivery.markdown.includes('反超'));assert(!delivery.markdown.includes('最高'));assert(delivery.markdown.includes('有 3 个数字无法与查询结果核对，已从正文删除'));assert(delivery.markdown.includes('结论保留'));}
+  else if(mode==='count_missing'){assert(delivery.markdown.includes('9（未核对） 个工作日'));assert(delivery.markdown.includes('8（未核对） 天反超'));assert(delivery.markdown.includes('最高为 9.90（未核对）'));assert(delivery.markdown.includes('有 3 个数字未能核对，已在正文标注'));assert(delivery.markdown.includes('结论保留'));}
   else if(mode==='percent_good')assert(delivery.markdown.includes('39.62%'));
-  else if(mode==='table'){assert(delivery.markdown.includes('中文表头'));assert(delivery.markdown.includes('5.30'));assert(!delivery.markdown.includes('87654.32'));}
+  else if(mode==='table'){assert(delivery.markdown.includes('中文表头'));assert(delivery.markdown.includes('5.30'));assert(delivery.markdown.includes('87654.32（未核对）'));}
   else if(mode==='table_note')assert(delivery.markdown.includes(syntheticTable+'\n\n'+syntheticNote),'reply file separates table notes before delivery');
   else if(mode==='model_table_note'){
-   assert(delivery.markdown.includes(syntheticTable+'\n\n说明保留。'),'model note is checked as prose rather than discarded as a table row');
-   assert(!delivery.markdown.includes('87654.32'));
+   assert(delivery.markdown.includes(syntheticTable+'\n\n注：87654.32（未核对） | SYNTHETIC。说明保留。'),'model note is retained and marked as prose');
   }
-  else if(mode==='helper_table'){assert(delivery.markdown.includes('39.62%'));assert(delivery.markdown.includes('5.30'));assert(!delivery.markdown.includes('个数字无法与查询结果核对，已从正文删除'));assert(!delivery.markdown.includes('除外'));assert(!delivery.markdown.includes('已核对正文和表格中的'));}
-  else if(mode==='sparse_table'){assert(delivery.markdown.includes('此表数字未能核验，已省略'));assert(!delivery.markdown.includes('| 分组 |'));assert(delivery.markdown.includes('结论保留'));}
+  else if(mode==='helper_table'){assert(delivery.markdown.includes('39.62%'));assert(delivery.markdown.includes('5.30'));assert(!delivery.markdown.includes('个数字未能核对，已在正文标注'));assert(!delivery.markdown.includes('除外'));assert(!delivery.markdown.includes('已核对正文和表格中的'));}
+  else if(mode==='sparse_table'){assert(delivery.markdown.includes('| 分组 |'));assert(delivery.markdown.includes('| Synthetic B | 87654.32（未核对） |'));assert(delivery.markdown.includes('| Synthetic C | 76543.21（未核对） |'));assert(delivery.markdown.includes('结论保留'));}
   else if(mode==='qualitative')assert(delivery.markdown.includes('可能与结算节奏有关'));
   else if(mode==='empty'){assert(delivery.markdown.includes('分析未能完成'));assert(delivery.markdown.includes('2.10'));}
   else { assert(delivery.markdown.includes('5.30'),mode);if(mode==='computed')for(const token of ['2.65','0.55','52.38%'])assert(delivery.markdown.includes(token),token); }
@@ -165,10 +183,21 @@ try{
     assert.equal(original,mode.startsWith('wrong')?'合计 0.53。结论保留。':'SYNTHETIC_DRAFT_ONLY 87654.32。结论保留。\n');
     assert.equal(lstatSync(draftPath).mode&0o777,0o600);
    }
-   assert(!delivery.markdown.includes(mode.startsWith('wrong')?'0.53':'87654.32'),'private draft never supplies numeric evidence');
+   assert(delivery.markdown.includes((mode.startsWith('wrong')?'0.53':'87654.32')+'（未核对）'),'private draft never supplies numeric evidence');
   }
   assert(!delivery.markdown.includes('未能采集'));assert(!delivery.markdown.includes('failed_command'));
-  assert.equal(queryCalls-before,1);assert.equal(calls,mode==='cli_crash'?3:mode==='cli_retry'?2:1,'only failed result execution gets fresh attempts, never numeric rewrites or another SQL query');
+  const repairedModes=['count_missing','wrong','wrong_no_diagnostic','no_execution','foreign_execution','percent_bad','table',
+   'model_table_note','sparse_table','model_draft','repair_success','repair_worse'];
+  assert.equal(queryCalls-before,1);
+  if(repairedModes.includes(mode) && !['repair_success','repair_worse'].includes(mode)){
+   assert(calls===1||calls===2,mode);
+  }else assert.equal(calls,mode==='cli_crash'?3:mode==='cli_retry'||repairedModes.includes(mode)?2:1,mode);
+  if(['repair_success','repair_worse'].includes(mode)){
+   const audit=readFileSync(join(caseHome,'active-results-v1','audit.jsonl'),'utf8').trim().split('\n').map(JSON.parse).map(e=>e.numeric_verification).filter(Boolean).at(-1);
+   assert.equal(audit.numericRepair?.attempted,true);
+   assert.equal(audit.numericRepair?.before,1);
+   assert.equal(audit.numericRepair?.after,mode==='repair_success'?0:2);
+  }
   if(['cli_retry','cli_crash'].includes(mode)){
    const events=readFileSync(join(caseHome,'active-results-v1','audit.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
    const attempts=events.filter(row=>row.status==='result_agent_attempt').slice(-calls);
@@ -182,14 +211,14 @@ try{
  const auditPath=join(home,'active-results-v1','audit.jsonl');assert(existsSync(auditPath));
  const raw=readFileSync(auditPath,'utf8');assert(!raw.includes(sentinel));assert(!raw.includes('print(total)'));assert(!auditWithoutTimestamps(raw.trim().split('\n').map(JSON.parse)).includes('5.30'));assert(!raw.includes('result.json'));assert(!raw.includes('SYNTHETIC_DRAFT_ONLY'));assert(!replies.some(text=>text.includes('SYNTHETIC_DRAFT_ONLY')));
  const traces=raw.trim().split('\n').map(JSON.parse).map(e=>e.numeric_verification).filter(Boolean);
- assert(traces.some(e=>e.numericExecutionCommands>0));assert(traces.some(e=>e.numericExecutionFiles>0));assert(traces.some(e=>e.numericOmittedCount>0));
+ assert(traces.some(e=>e.numericExecutionCommands>0));assert(traces.some(e=>e.numericExecutionFiles>0));assert(traces.some(e=>e.numericUnmatchedCount>0));
  const failedFileTraces=traces.filter(e=>e.numericFileEvidenceSkipReasons?.includes('failed_command'));
- assert(failedFileTraces.some(e=>e.numericExecutionFiles>0 && e.numericOmittedCount===0),'successful retry file results survive failed commands');
- assert(failedFileTraces.some(e=>e.numericOmittedCount===0),'successful printed results survive earlier failed commands');
- assert(traces.some(e=>e.numericOmittedTypes?.percentage>0));assert(traces.some(e=>e.numericOmittedTypes?.other>0));
- assert(traces.filter(e=>e.numericOmittedTypes).every(e=>Object.keys(e.numericOmittedTypes).sort().join(',')==='amount,count,other,percentage'
-  && Object.values(e.numericOmittedTypes).every(n=>Number.isSafeInteger(n)&&n>=0)
-  && Object.values(e.numericOmittedTypes).reduce((a,b)=>a+b,0)===(e.numericOmittedCount??0)));
+ assert(failedFileTraces.some(e=>e.numericExecutionFiles>0 && e.numericUnmatchedCount===0),'successful retry file results survive failed commands');
+ assert(failedFileTraces.some(e=>e.numericUnmatchedCount===0),'successful printed results survive earlier failed commands');
+ assert(traces.some(e=>e.numericUnmatchedTypes?.percentage>0));assert(traces.some(e=>e.numericUnmatchedTypes?.other>0));
+ assert(traces.filter(e=>e.numericUnmatchedTypes).every(e=>Object.keys(e.numericUnmatchedTypes).sort().join(',')==='amount,count,other,percentage'
+  && Object.values(e.numericUnmatchedTypes).every(n=>Number.isSafeInteger(n)&&n>=0)
+  && Object.values(e.numericUnmatchedTypes).reduce((a,b)=>a+b,0)===(e.numericUnmatchedCount??0)));
  const diagnosticRoot=join(home,'active-results-v1','numeric-task-debug');assert(existsSync(diagnosticRoot));
  const ids=traces.map(e=>e.numericDiagnosticId).filter(Boolean);
  // This suite now runs more than the retention cap; older captures are intentionally removed.
@@ -216,7 +245,7 @@ try{
  assert.equal(queryIdentities.at(-1).caller_source,'schedule_creator');assert.equal(queryIdentities.at(-1).caller_task_id,scheduled.taskId);
  const qBeforeFollow=queryCalls,mBeforeFollow=calls;
  const ownFollow=await run('continue_query_result_for_user',true,scheduledHome,{...caller,turnId:'om_schedule_followup'});
- assert(ownFollow.result._meta.botmuxHostDelivery.markdown.includes('5.30'));assert.equal(queryCalls,qBeforeFollow);assert.equal(calls,mBeforeFollow+1);
+ assert(ownFollow.result._meta.botmuxHostDelivery.markdown.includes('5.30'), ownFollow.result._meta.botmuxHostDelivery.markdown);assert.equal(queryCalls,qBeforeFollow);assert.equal(calls,mBeforeFollow+1);
  const other={...caller,requestUserOpenId:'ou_other',requestUserUnionId:'on_other',turnId:'om_other_followup'};
  for(const [actor,session] of [[other,'numeric-session'],[{...caller,turnId:'om_other_session'},'other-session']]){
   const beforeCalls=calls,beforeQueries=queryCalls,denied=await run('continue_query_result_for_user',true,scheduledHome,actor,session);

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { safeNumericDrafts, safeQuantitativeAudit } from './quantitative-audit.js';
 
 const modelFailures = new Set(['result_agent_model_request_failed', 'result_agent_model_request_timeout']);
 const retryableFailures = new Set([
@@ -9,6 +10,49 @@ const retryableFailures = new Set([
 ]);
 // Leave time for CLI startup and a useful attempt inside the original deadline.
 const RETRY_MIN_REMAINING_MS = 5000;
+const REPAIR_LIMIT_MS = 20000;
+const DELIVERY_RESERVE_MS = 1000;
+const CHART_FENCE = /^[ \t]{0,3}[`~]{3,}(?:vega-lite|vegalite)\b/m;
+
+async function tryNumericRepair(initial, options, runTask, combineAudit, frozenEnvelope) {
+  const draft = initial.privateNumericRepairContext;
+  const before = initial.audit.numericUnmatchedCount;
+  if (!draft) return initial;
+  const stats = { attempted: false, before, after: null, durationMs: 0 };
+  if (!before) {
+    initial.audit = { ...initial.audit, numericRepair: stats };
+    return initial;
+  }
+  const start = Date.now();
+  const deadlineMs = Math.min(options.config.deadlineMs - DELIVERY_RESERVE_MS, start + REPAIR_LIMIT_MS);
+  let selected = initial, repairAudit = {};
+  if (deadlineMs - start >= RETRY_MIN_REMAINING_MS) {
+    stats.attempted = true;
+    try {
+      const repaired = await runTask({
+        ...options, envelope: JSON.parse(frozenEnvelope), taskId: randomUUID(), deferCleanup: false,
+        config: { ...options.config, deadlineMs, maxAttempts: 1 },
+        executeHostTool: undefined, contextEvidence: undefined, trustedResourceUrls: draft.resourceUrls,
+        numericRepair: { ...draft, preserveBody: draft.files.length > 0 || draft.resourceUrls.length > 0
+          || CHART_FENCE.test(draft.candidate) },
+      });
+      repairAudit = repaired.audit;
+      stats.after = repaired.audit.numericUnmatchedCount ?? null;
+      if (Date.now() < deadlineMs && stats.after !== null && stats.after < before
+        && (repairAudit.numericExecutionCommands > 0 || repairAudit.numericExecutionFiles > 0)
+        && CHART_FENCE.test(repaired.markdown) === CHART_FENCE.test(draft.candidate)
+        && repaired.privateNumericRepairContext.checkedCount + stats.after >= draft.checkedCount + before) selected = repaired;
+    } catch (error) {
+      repairAudit = error.resultAgentAudit || {};
+    } finally {
+      stats.durationMs = Date.now() - start;
+    }
+  }
+  const combined = combineAudit(initial.audit, repairAudit, false);
+  selected.audit = { ...initial.audit, ...combined, ...safeQuantitativeAudit(selected.audit), numericRepair: stats,
+    numericDrafts: safeNumericDrafts([...(initial.audit.numericDrafts || []), ...(repairAudit.numericDrafts || [])]) };
+  return selected;
+}
 
 /** Reuse the same source and deadline for at most two fresh local attempts.
  * Delivery remains outside this runner; possible external writes forbid replay. */
@@ -28,7 +72,7 @@ export function createQuantitativeTaskRunner({ runTask, recoverTask, taskOptions
       try {
         const result = await runTask({ ...options, envelope: JSON.parse(frozenEnvelope) });
         result.audit = record(result.audit || {}, 'succeeded');
-        return result;
+        return await tryNumericRepair(result, options, runTask, combineAudit, frozenEnvelope);
       } catch (error) {
         let audit = error.resultAgentAudit || {};
         if (options.numericVerification) {

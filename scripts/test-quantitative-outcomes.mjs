@@ -27,7 +27,7 @@ async function scenario(mode,extra={}){
   checkTime:()=>{if(extra.expire)throw new Error('result_agent_timeout');},combineAudit:combine,
   recoverTask:async options=>{recoveries++;return runNativeQuantitativeFallback(options);},
   runTask:async options=>{
-   calls++;assert.equal(options.numericRepair,undefined,'no numeric rewrite protocol');
+   calls++;assert.equal(options.numericRepair,undefined,'original attempt has no repair context');
    const code={request_failed:'result_agent_model_request_failed',request_timeout:'result_agent_model_request_timeout',overall_timeout:'result_agent_timeout',cancelled:'result_agent_cli_stopped',auth:'result_agent_http_403',generic:'result_agent_claude_inference_failed',verifier_failed:'result_agent_numeric_verifier_failed'}[mode];
    if(code)throw Object.assign(new Error(code),{resultAgentAudit:extra.effects?{hostToolEffectsPossible:true}:{}});
    const candidate=mode==='invalid'?'':mode==='bad'?'安全的摘要。错误数字999.99。合计 3.75。':'合计 3.75。';
@@ -47,7 +47,7 @@ async function scenario(mode,extra={}){
  const delivered=['pass','bad','invalid'].includes(mode)||recoverable;
  assert.equal(!!result,delivered);
  assert.equal(recoveries,recoverable?1:0);
- if(delivered){assertQuantitativeSeal(result);assert(!result.markdown.includes('999'));
+ if(delivered){assertQuantitativeSeal(result);if(mode==='bad')assert(result.markdown.includes('999.99（未核对）'));
   if(mode==='pass'){assert.equal(result.audit.numericStatus,'verified');assert(result.markdown.includes('3.75'));}
   else if(mode==='bad'){assert(result.markdown.includes('安全的摘要'));assert(result.markdown.includes('3.75'));assert.equal(result.audit.numericStatus,'partial');}
   else {assert(result.markdown.includes('分析未能完成'));assert(result.markdown.includes('0009'));assert(result.markdown.includes('1.25'));}
@@ -56,8 +56,44 @@ async function scenario(mode,extra={}){
  if(mode==='invalid')assert(event.numeric_verification.numericDrafts[0].reasons.some(r=>r.code==='no_deliverable_content'));
  assert(!JSON.stringify(event.numeric_verification).includes('999'));assert(!JSON.stringify(event).includes('synthetic_metric'));
 }
+async function repairScenario(mode) {
+ const initialText='未匹配值 54321.09（未核对）。原结论保留。';
+ const candidate='未匹配值 54321.09。原结论保留。';
+ const repairContext={candidate, issues:[{number:'54321.09',context:candidate}],
+  files:[], resourceUrls:[], checkedCount:1, evidence:{outputs:[]}};
+ const first={markdown:initialText, files:[], audit:{numericStatus:'partial',numericUnmatchedCount:1}};
+ Object.defineProperty(first,'privateNumericRepairContext',{value:repairContext});
+ const taskId=randomUUID(), deadlineMs=Date.now()+(mode==='skip'?1000:30000);
+ let calls=0;
+ const run=createQuantitativeTaskRunner({taskOptions:{numericVerification:true,config:{deadlineMs},taskId,
+   envelope,executeHostTool(){throw Error('not available inside repair');}},combineAudit:combine,checkTime() {},
+  runTask:async options=>{
+   calls++;
+   if(!options.numericRepair)return first;
+   assert.notEqual(options.taskId,taskId);
+   assert(options.config.deadlineMs<deadlineMs);
+   assert.equal(options.config.maxAttempts,1);
+   assert.equal(options.executeHostTool,undefined);
+   assert.deepEqual(options.envelope,envelope);
+   assert.deepEqual(options.numericRepair.issues,repairContext.issues);
+   if(mode==='timeout')throw Error('result_agent_timeout');
+   const repaired={markdown:'原结论保留。',files:[],audit:{numericStatus:'verified',
+    numericUnmatchedCount:0,numericExecutionCommands:1}};
+   Object.defineProperty(repaired,'privateNumericRepairContext',{value:{checkedCount:0}});
+   return repaired;
+  }});
+ const result=await run({});
+ assert.equal(result.markdown,initialText,'a timeout or dropped claim keeps the entire first draft');
+ assert.equal(calls,mode==='skip'?1:2);
+ assert.equal(result.audit.numericRepair.attempted,mode!=='skip');
+ assert.equal(result.audit.numericRepair.before,1);
+ assert.equal(result.audit.numericRepair.after,mode==='drops_claim'?0:null);
+ assert(!JSON.stringify(result.audit).includes('54321.09'));
+}
+
 try{
  for(const mode of modes)await scenario(mode);
  await scenario('request_failed',{effects:true});await scenario('request_timeout',{expire:true});
+ for(const mode of ['skip','timeout','drops_claim'])await repairScenario(mode);
  console.log('result-task outcomes: valid/partial/invalid, model request failure/local timeout, total timeout/cancel/auth/generic/verifier failures, unknown effects and expiry; result + persisted audit and bounded processing retries passed');
 }finally{rmSync(root,{recursive:true,force:true});}

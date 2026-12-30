@@ -59,8 +59,8 @@ try {
 
   const envelope={manifest:{columns:['value']},rows:[{value:'9.87'}]};
   const checked=await verifyQuantitativeCandidate({candidate:reply,envelope,source:Buffer.from(JSON.stringify(envelope)),files:[],deadlineMs:Date.now()+10000,executionSources:evidence.read()});
-  if(['stdout','file'].includes(mode)){assert(checked.markdown.includes('1.02'),mode);assert.equal(checked.audit.numericOmittedCount,0);}
-  else {assert.equal(checked.audit.numericOmittedCount,1,mode);assert(checked.markdown.includes('结论保留'));}
+  if(['stdout','file'].includes(mode)){assert(checked.markdown.includes('1.02'),mode);assert.equal(checked.audit.numericUnmatchedCount,0);}
+  else {assert.equal(checked.audit.numericUnmatchedCount,1,mode);assert(checked.markdown.includes('结论保留'));}
   const id=diagnostics?.finish(tempFd);
   if(mode==='failed_off'){
    assert.equal(diagnostics,undefined);assert.equal(id,undefined);assert.equal(readdirSync(diagnosticRoot).length,countBefore);

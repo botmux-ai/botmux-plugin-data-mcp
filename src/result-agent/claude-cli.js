@@ -5,7 +5,7 @@ import { claudeSandbox } from './claude-sandbox.js';
 
 const BUILTIN_TOOLS = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep'];
 
-export function claudeLaunch({ binary, env, root, inputPath, readonlyRoots, port, model, instructions, taskId, hostTool, maxTokens, maxAttempts, contextLimitTokens }) {
+export function claudeLaunch({ binary, env, root, inputPath, readonlyFiles = [], readonlyRoots, port, model, instructions, taskId, hostTool, maxTokens, maxAttempts, contextLimitTokens }) {
   // A machine policy may add hooks, credentials or tools. Do not silently
   // override it or claim this task-private profile enforces those requirements.
   if (['/etc/claude-code/managed-settings.json', '/Library/Application Support/ClaudeCode/managed-settings.json'].some(existsSync)) {
@@ -28,7 +28,7 @@ export function claudeLaunch({ binary, env, root, inputPath, readonlyRoots, port
     ...(Number.isSafeInteger(contextLimitTokens) && contextLimitTokens > 0 ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextLimitTokens) } : {}),
     ...(maxTokens ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens) } : {}),
   };
-  return claudeSandbox({ binary, args, env: isolated, root, inputPath, readonlyRoots, port });
+  return claudeSandbox({ binary, args, env: isolated, root, inputPath, readonlyFiles, readonlyRoots, port });
 }
 
 /** Only protocol/lifecycle handling differs; input, analysis instructions,

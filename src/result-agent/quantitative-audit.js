@@ -6,7 +6,7 @@ const fileEvidenceSkipReasons = new Set(['failed_command', 'unfinished_command',
 export function safeFileEvidenceSkipReasons(value) {
   return Array.isArray(value) ? [...new Set(value.filter(code => fileEvidenceSkipReasons.has(code)))].sort().slice(0, fileEvidenceSkipReasons.size) : [];
 }
-export function safeNumericOmittedTypes(value) {
+export function safeNumericUnmatchedTypes(value) {
   return Object.fromEntries(['amount', 'percentage', 'count', 'other'].map(kind => [kind,
     Number.isSafeInteger(value?.[kind]) && value[kind] >= 0 && value[kind] <= 50000 ? value[kind] : 0]));
 }
@@ -19,7 +19,7 @@ export function safeNumericSourceAudit(value) {
 export function safeNumericDrafts(value) {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 4).flatMap(entry => {
-    if (!entry || !['initial', 'fallback', 'finalize'].includes(entry.stage)
+    if (!entry || !['initial', 'repair', 'fallback', 'finalize'].includes(entry.stage)
       || !['markdown', 'unavailable'].includes(entry.format)
       || !statuses.has(entry.status)) return [];
     const reasons = Array.isArray(entry.reasons) ? entry.reasons.flatMap(reason => {
@@ -33,15 +33,24 @@ export function safeNumericDrafts(value) {
     return [{ stage: entry.stage, format: entry.format, status: entry.status, reasonCount, reasons: reasons.slice(0, 64) }];
   });
 }
+function numericRepairAudit(value) {
+  const validCount = count => Number.isSafeInteger(count) && count >= 0 && count <= 50000;
+  if (typeof value?.attempted !== 'boolean' || !validCount(value.before)
+    || !(value.after === null || validCount(value.after)) || !validCount(value.durationMs)) return undefined;
+  return { attempted: value.attempted, before: value.before, after: value.after, durationMs: value.durationMs };
+}
+
 export function safeQuantitativeAudit(value) {
   if (!statuses.has(value?.numericStatus)) return {};
   const numericSourceAudit = safeNumericSourceAudit(value.numericSourceAudit);
+  const numericRepair = numericRepairAudit(value.numericRepair);
   return { numericStatus: value.numericStatus,
     ...(typeof value.numericDiagnosticId === 'string' && /^[a-f0-9]{32}$/.test(value.numericDiagnosticId) ? {numericDiagnosticId:value.numericDiagnosticId} : {}),
-    numericOmittedTypes: safeNumericOmittedTypes(value.numericOmittedTypes),
+    numericUnmatchedTypes: safeNumericUnmatchedTypes(value.numericUnmatchedTypes),
     numericFileEvidenceSkipReasons: safeFileEvidenceSkipReasons(value.numericFileEvidenceSkipReasons),
     ...(numericSourceAudit ? { numericSourceAudit } : {}),
-    ...Object.fromEntries(['numericExecutionCommands', 'numericExecutionFiles', 'numericOmittedCount']
+    ...(numericRepair ? { numericRepair } : {}),
+    ...Object.fromEntries(['numericExecutionCommands', 'numericExecutionFiles', 'numericUnmatchedCount']
       .filter(key => Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 50000).map(key => [key, value[key]])),
     numericDrafts: safeNumericDrafts(value.numericDrafts),
     ...(['result_agent_model_request_failed', 'result_agent_model_request_timeout'].includes(value.numericModelFailure)
