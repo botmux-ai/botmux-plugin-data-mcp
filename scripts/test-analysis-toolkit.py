@@ -22,7 +22,7 @@ class Toolkit(unittest.TestCase):
         self.assertTrue(pair['flat'])
         self.assertEqual(pair['percentage_points'], Decimal('0.001'))
         self.assertEqual(pair['display']['percentage_points'], {'signed':'+0.001pp','unsigned':'0.001pp'})
-        self.assertEqual(pair['display']['change_pct'], {'signed':'+0.2525%','unsigned':'0.2525%'})
+        self.assertEqual(pair['display']['change_pct'], {'signed':'+0.25252525%','unsigned':'0.25252525%'})
         self.assertEqual(json.loads(stdout.getvalue())['comparisons'][0]['flat'], True)
         boundary = dm.judge([{'period':'A','amount':100},{'period':'B','amount':99}], 'amount', emit=False)
         pair = boundary['comparisons'][0]
@@ -53,6 +53,8 @@ class Toolkit(unittest.TestCase):
                             **options)['comparisons'][0]['volume_price']
         exact = compare(200, 1000, 189, 900)
         self.assertEqual((exact['volume_effect'], exact['price_effect']), (-55,-45))
+        self.assertEqual(exact['display'], {'volume_effect':{'signed':'-55','unsigned':'55'},
+                                            'price_effect':{'signed':'-45','unsigned':'45'}})
         self.assertEqual(exact['dominant'], 'volume')
         self.assertEqual(compare(200,1000,189,900,dominance_pct=56)['dominant'], 'balanced')
         self.assertEqual(compare(200,1000,195,900)['dominant'], 'price')
@@ -71,9 +73,20 @@ class Toolkit(unittest.TestCase):
         partial = dm.judge(rows[:-1], 'amount', group_by='group', emit=False)['group_ranking']
         self.assertEqual(partial['status'], 'insufficient_data')
         self.assertEqual(partial['largest_drag'], [])
+        self.assertEqual(partial['missing_groups'], [{'group':{'group':'z'},'missing_period':'B'}])
+        self.assertIn('missing_group_as_zero=True', partial['missing_group_note'])
         zero = dm.judge(rows[:-1], 'amount', group_by='group', missing_group_as_zero=True,
                         emit=False)['group_ranking']
         self.assertEqual(zero['largest_drag'][0]['change_amount'], -20)
+        self.assertEqual(zero['largest_drag'][0]['display']['change_amount'], {'signed':'-20','unsigned':'20'})
+        self.assertEqual(zero['missing_groups'], partial['missing_groups'])
+        appearing_rows = [*rows, {'period':'B','group':'new','amount':30}]
+        appearing = dm.judge(appearing_rows, 'amount', group_by='group', emit=False)['group_ranking']
+        self.assertEqual(appearing['missing_groups'], [{'group':{'group':'new'},'missing_period':'A'}])
+        appearing = dm.judge(appearing_rows, 'amount', group_by='group', missing_group_as_zero=True,
+                             emit=False)['group_ranking']
+        self.assertEqual(appearing['largest_contribution'][0]['display']['change_amount'],
+                         {'signed':'+30','unsigned':'30'})
         for row in rows:
             row['units'] = row['amount']
         group_price = dm.judge(rows, 'amount', group_by='group', volume_col='units',
@@ -96,13 +109,19 @@ class Toolkit(unittest.TestCase):
         self.assertEqual((standard['previous_state'],standard['current_state']), ('above','below'))
         self.assertTrue(standard['crossed'])
         self.assertEqual(standard['distance'], 'wider')
+        self.assertEqual(standard['display']['previous_gap'], {'signed':'+5','unsigned':'5'})
+        self.assertEqual(standard['display']['current_gap'], {'signed':'-16','unsigned':'16'})
+        self.assertEqual(standard['display']['signed_gap_change'], {'signed':'-21','unsigned':'21'})
         self.assertEqual(standard['actual_distance_effect']+standard['standard_distance_effect'],
                          standard['distance_change'])
         crossing = dm.judge([{'period':'A','actual':'.32','std':'.30'},
                              {'period':'B','actual':'.35','std':'.36'}], 'actual',
-                            is_rate=True, standard_col='std', emit=False)
+                            is_rate=True, rate_unit='percent', standard_col='std', emit=False)
         self.assertEqual(crossing['comparisons'][0]['standard']['distance'], 'narrower')
-        self.assertEqual(crossing['comparisons'][0]['standard']['actual_change'], Decimal('.03'))
+        self.assertEqual(crossing['comparisons'][0]['standard']['actual_change'], Decimal('.0003'))
+        self.assertEqual(crossing['comparisons'][0]['percentage_points'], Decimal('.03'))
+        self.assertEqual(crossing['comparisons'][0]['standard']['display']['current_gap'],
+                         {'signed':'-0.01pp','unsigned':'0.01pp'})
         standard_only = dm.judge([{'period':'A','actual':12,'std':10},
                                   {'period':'B','actual':12,'std':11}], 'actual',
                                  standard_col='std', emit=False)['comparisons'][0]['standard']
@@ -113,6 +132,64 @@ class Toolkit(unittest.TestCase):
         self.assertEqual(invalid['comparisons'][0]['status'], 'ok')
         self.assertEqual(invalid['calendar']['periods'][-1]['status'], 'insufficient_data')
         self.assertEqual(invalid['comparisons'][0]['standard']['status'], 'insufficient_data')
+
+    def test_judge_explicit_rate_units_and_standard_amount(self):
+        precomputed = [{'period':1,'rate':'.0032'},{'period':2,'rate':'.0035'}]
+        for unit in (None, 'unknown'):
+            result = dm.judge(precomputed, 'rate', is_rate=True, rate_unit=unit, emit=False)
+            self.assertEqual(result['status'], 'insufficient_data')
+            self.assertIn('rate_unit', result['hint'])
+        fraction = dm.judge(precomputed, 'rate', is_rate=True, rate_unit='fraction', emit=False)
+        self.assertEqual(fraction['comparisons'][0]['display']['percentage_points'],
+                         {'signed':'+0.03pp','unsigned':'0.03pp'})
+
+        # Distinct quantities expose an incorrect simple average or treating an amount as a rate.
+        rows = [{'period':1,'actual':35,'standard':32,'volume':10000,'standard_rate':'.32'},
+                {'period':1,'actual':73,'standard':72,'volume':20000,'standard_rate':'.36'},
+                {'period':2,'actual':38,'standard':36,'volume':10000,'standard_rate':'.36'},
+                {'period':2,'actual':82,'standard':88,'volume':20000,'standard_rate':'.44'}]
+        params = {'numerator':'actual','denominator':'volume','emit':False}
+        amount = dm.judge(rows, 'rate', standard_numerator='standard', **params)
+        rate = dm.judge(rows, 'rate', standard_col='standard_rate', standard_rate_unit='percent', **params)
+        invalid = dm.judge(rows, 'rate', standard_col='standard', **params)
+        self.assertEqual(invalid['status'], 'insufficient_data')
+        self.assertIn('standard_numerator', invalid['hint'])
+        self.assertEqual(amount, rate)
+        standard = amount['comparisons'][0]['standard']
+        self.assertEqual((standard['previous_state'],standard['current_state']), ('above','below'))
+        self.assertTrue(standard['crossed'])
+        self.assertEqual(standard['display']['standard_change'], {'signed':'+0.066666667pp','unsigned':'0.066666667pp'})
+        self.assertEqual(standard['display']['current_gap'], {'signed':'-0.013333333pp','unsigned':'0.013333333pp'})
+
+    def test_judge_sorts_recognized_periods_and_discloses_fallback(self):
+        for periods in [('2034-10-01','2034-10-02','2034-10-03','2034-10-04'),
+                        ('2034-09','2034-10','2034-11','2034-12'), (2,9,10,11), ('2','9','10','11')]:
+            with self.subTest(periods=periods):
+                rows = [{'period':p,'a':index+1} for index,p in reversed(list(enumerate(periods)))]
+                result = dm.judge(rows, 'a', emit=False)
+                self.assertEqual([p['period'] for p in result['periods']], list(periods))
+                self.assertEqual(result['trend']['label'], '持续上升')
+                self.assertIn('升序', result['period_order_basis'])
+        for left,right in [('B','A'), ('2034-02-30','2034-02-28'), ('02',2), (9,'A')]:
+            result = dm.judge([{'period':left,'a':8},{'period':right,'a':4}], 'a', emit=False)
+            self.assertEqual(result['period_order_basis'], '按出现顺序比较')
+            self.assertEqual(result['comparisons'][0]['direction'], 'down')
+
+    def test_judge_print_limits_precision_without_rounding_return_values(self):
+        rows = [{'period':1,'income':2,'volume':7},{'period':2,'income':3,'volume':11}]
+        with redirect_stdout(StringIO()) as stdout:
+            result = dm.judge(rows, 'rate', numerator='income', denominator='volume')
+        printed = json.loads(stdout.getvalue(), parse_float=Decimal)
+        value = result['periods'][0]['value']
+        self.assertGreater(len(value.as_tuple().digits), 8)
+        self.assertEqual(printed['periods'][0]['value'], Decimal('.28571429'))
+        self.assertEqual(result['comparisons'][0]['volume_price']['display']['volume_effect'],
+                         {'signed':'+1.1428571','unsigned':'1.1428571'})
+        with redirect_stdout(StringIO()) as stdout:
+            tiny = dm.judge([{'period':1,'a':'1e-40'},{'period':2,'a':'2e-40'}], 'a')
+        self.assertEqual(tiny['comparisons'][0]['display']['difference'], {'signed':'+1e-40','unsigned':'1e-40'})
+        self.assertEqual(json.loads(stdout.getvalue(), parse_float=Decimal)['comparisons'][0]['difference'],
+                         Decimal('1e-40'))
 
     def test_hours_zero_fill_and_bounds(self):
         rows=[{'d':'2034-02-03T02:12:00+02:00','n':'1.25'}, {'d':'2034-02-03T02:38:00+02:00','n':'2.75'}, {'d':'2034-02-03T02:00:00Z','n':9}]

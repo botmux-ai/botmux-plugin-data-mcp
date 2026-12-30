@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 import json
 import math
+import re
 import stat
 
 _FUNCTIONS = {'summarize', 'compare', 'chart', 'render_reply', 'check', 'judge'}
@@ -359,25 +360,32 @@ def _judgement_total(values, column, indexes):
     return None if None in numbers else sum(numbers, Decimal(0))
 
 
-def _judgement_period(values, indexes, metric, numerator, denominator, rate, standard_col, volume_col):
-    amount = _judgement_total(values, numerator or (None if rate else metric), indexes)
+def _judgement_period(values, indexes, metric, numerator, denominator, rate_unit,
+                      standard_col, standard_numerator, standard_rate_unit, volume_col):
+    amount = _judgement_total(values, numerator or (None if rate_unit else metric), indexes)
     volume = _judgement_total(values, denominator or volume_col, indexes)
     if numerator:
         value = amount / volume if amount is not None and volume else None
-    elif rate and len(indexes) != 1:
+    elif rate_unit and len(indexes) != 1:
         value = None  # There is no valid unweighted roll-up of a precomputed rate.
     else:
         value = _judgement_total(values, metric, indexes)
-    standard = _judgement_total(values, standard_col, indexes)
-    if standard is not None and numerator:
+    if rate_unit == 'percent' and value is not None:
+        value /= 100
+
+    standard = _judgement_total(values, standard_numerator or standard_col, indexes)
+    if standard is not None and standard_numerator:
+        standard = standard / volume if volume else None
+    elif standard is not None and numerator:
         if volume:
-            standards = values[standard_col]
-            weights = values[denominator]
+            standards, weights = values[standard_col], values[denominator]
             standard = sum(standards[i] * weights[i] for i in indexes) / volume
         else:
             standard = None
-    elif rate and len(indexes) != 1:
+    elif rate_unit and len(indexes) != 1:
         standard = None
+    if standard_rate_unit == 'percent' and standard is not None:
+        standard /= 100
     return {'value': value, 'amount': amount, 'volume': volume, 'standard': standard}
 
 
@@ -385,14 +393,18 @@ def _judgement_direction(delta):
     return 'up' if delta > 0 else 'down' if delta < 0 else 'flat'
 
 
-def _judgement_display(value, suffix='', rounded=False):
+_JUDGEMENT_DISPLAY_DIGITS = 8
+
+
+def _judgement_display(value, suffix=''):
     if value is None:
         return None
-    shown = value.quantize(Decimal('0.0001')) if rounded else value
-    magnitude = format(abs(shown), 'f')
-    if '.' in magnitude:
-        magnitude = magnitude.rstrip('0').rstrip('.')
-    sign = '-' if shown < 0 else '+' if shown > 0 else ''
+    magnitude = format(value.copy_abs(), f'.{_JUDGEMENT_DISPLAY_DIGITS}g') if value else '0'
+    digits, separator, exponent = magnitude.partition('e')
+    if '.' in digits:
+        digits = digits.rstrip('0').rstrip('.')
+    magnitude = digits + separator + exponent
+    sign = '-' if value < 0 else '+' if value > 0 else ''
     return {'signed': sign + magnitude + suffix, 'unsigned': magnitude + suffix}
 
 
@@ -411,8 +423,8 @@ def _judgement_change(previous, current, rate, flat_pct):
             'label': '基本持平' if flat else {'up': '上升', 'down': '下降', 'flat': '无变化'}[
                 _judgement_direction(difference)],
             'display': {'difference': _judgement_display(difference),
-                        'change_pct': _judgement_display(change_pct, '%', rounded=True),
-                        'percentage_points': _judgement_display(points, 'pp', rounded=True)}}
+                        'change_pct': _judgement_display(change_pct, '%'),
+                        'percentage_points': _judgement_display(points, 'pp')}}
 
 
 def _judgement_trend(values, minimum):
@@ -446,7 +458,9 @@ def _judgement_volume_price(previous, current, dominance_pct):
     # Calculating it this way keeps additive reconciliation for recurring prices.
     price_effect = (current_amount - previous_amount) - volume_effect
     result = {'volume_effect': volume_effect, 'price_effect': price_effect,
-              'previous_price': previous_price, 'current_price': current_price}
+              'previous_price': previous_price, 'current_price': current_price,
+              'display': {'volume_effect': _judgement_display(volume_effect),
+                          'price_effect': _judgement_display(price_effect)}}
     if volume_numerator * price_numerator < 0:
         return {**result, 'status': 'opposite_directions', 'label': '量价方向相反'}
     total = abs(volume_numerator) + abs(price_numerator)
@@ -465,7 +479,7 @@ def _judgement_volume_price(previous, current, dominance_pct):
             'volume_share_pct': volume_weight / total, 'price_share_pct': price_weight / total}
 
 
-def _judgement_standard(previous, current):
+def _judgement_standard(previous, current, rate):
     old_actual, new_actual = previous['value'], current['value']
     old_standard, new_standard = previous['standard'], current['standard']
     if None in (old_actual, new_actual, old_standard, new_standard):
@@ -486,13 +500,16 @@ def _judgement_standard(previous, current):
         driver = 'both'
     else:
         driver = 'actual' if actual_effect * distance_change > 0 else 'standard'
+    changes = {'previous_gap': old_gap, 'current_gap': new_gap, 'signed_gap_change': new_gap - old_gap,
+               'actual_change': new_actual - old_actual, 'standard_change': new_standard - old_standard,
+               'distance_change': distance_change, 'actual_distance_effect': actual_effect,
+               'standard_distance_effect': standard_effect}
+    display = {key: _judgement_display(value * 100, 'pp') if rate else _judgement_display(value)
+               for key, value in changes.items()}
     return {'status': 'ok', 'previous_state': level(old_gap), 'current_state': level(new_gap),
             'state_changed': level(old_gap) != level(new_gap), 'crossed': old_gap * new_gap < 0,
-            'previous_gap': old_gap, 'current_gap': new_gap, 'signed_gap_change': new_gap - old_gap,
-            'actual_change': new_actual - old_actual, 'standard_change': new_standard - old_standard,
             'distance': 'wider' if distance_change > 0 else 'narrower' if distance_change < 0 else 'unchanged',
-            'distance_change': distance_change, 'actual_distance_effect': actual_effect,
-            'standard_distance_effect': standard_effect, 'distance_driver': driver}
+            'distance_driver': driver, **changes, 'display': display}
 
 
 def _judgement_day(value):
@@ -521,7 +538,7 @@ def _judgement_calendar(rows, indexes, values, date_col, amount_col, numerator, 
             'weekday_rate': total / volume if numerator and total is not None and volume else None}
 
 
-def _judgement_group_rank(rows, previous_indexes, current_indexes, values, columns,
+def _judgement_group_rank(rows, index_by_period, order, values, columns,
                           amount_col, volume_col, dominance_pct, missing_as_zero):
     if amount_col is None:
         return {'status': 'insufficient_data', 'label': '数据不足'}
@@ -533,68 +550,115 @@ def _judgement_group_rank(rows, previous_indexes, current_indexes, values, colum
                 raise ValueError('invalid_group')
             groups[key].append(index)
         return groups
+    previous_period, current_period = order[-2:]
     try:
-        previous, current = by_group(previous_indexes), by_group(current_indexes)
+        previous = by_group(index_by_period[previous_period])
+        current = by_group(index_by_period[current_period])
     except (KeyError, ValueError):
         return {'status': 'insufficient_data', 'label': '数据不足'}
-    changes, incomplete = [], False
+    changes, missing_groups, incomplete = [], [], False
     for key in dict.fromkeys((*previous, *current)):
-        if not missing_as_zero and (key not in previous or key not in current):
-            incomplete = True
-            continue
+        group = dict(zip(columns, key))
+        if key not in previous or key not in current:
+            missing_groups.append({'group': group, 'missing_period': previous_period if key not in previous
+                                   else current_period})
+            if not missing_as_zero:
+                incomplete = True
+                continue
         old_indexes, new_indexes = previous.get(key, []), current.get(key, [])
         old = _judgement_total(values, amount_col, old_indexes)
         new = _judgement_total(values, amount_col, new_indexes)
         if old is None or new is None:
             incomplete = True
             continue
-        entry = {'group': dict(zip(columns, key)), 'change_amount': new - old}
+        change = new - old
+        entry = {'group': group, 'change_amount': change,
+                 'display': {'change_amount': _judgement_display(change)}}
         if volume_col:
             entry['volume_price'] = _judgement_volume_price(
                 {'amount': old, 'volume': _judgement_total(values, volume_col, old_indexes)},
                 {'amount': new, 'volume': _judgement_total(values, volume_col, new_indexes)}, dominance_pct)
         changes.append(entry)
     changes.sort(key=lambda entry: entry['change_amount'])
+    result = {'changes': changes, 'missing_groups': missing_groups}
+    if missing_groups:
+        result['missing_group_note'] = ('缺失分组已按零计算' if missing_as_zero else
+                                        '若已确认缺失分组等于零，可设置 missing_group_as_zero=True')
     if incomplete:
-        return {'status': 'insufficient_data', 'label': '数据不足', 'changes': changes,
+        return {**result, 'status': 'insufficient_data', 'label': '数据不足',
                 'largest_drag': [], 'largest_contribution': []}
-    return {'status': 'ok', 'changes': changes,
+    return {**result, 'status': 'ok',
             'largest_drag': [e for e in changes if e['change_amount'] < 0 and e['change_amount'] == changes[0]['change_amount']],
             'largest_contribution': [e for e in changes if e['change_amount'] > 0 and e['change_amount'] == changes[-1]['change_amount']]}
+
+
+def _judgement_print_values(value):
+    if isinstance(value, Decimal):
+        return Decimal(0) if not value else Decimal(format(value, f'.{_JUDGEMENT_DISPLAY_DIGITS}g'))
+    if isinstance(value, dict):
+        return {key: _judgement_print_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_judgement_print_values(item) for item in value]
+    return value
 
 
 def _judgement_output(result, emit):
     if emit:
         try:
-            print(_json(result))
+            print(_json(_judgement_print_values(result)))
         except (OSError, ValueError):
             pass
     return result
 
 
+def _judgement_period_order(keys, explicit):
+    if explicit is not None:
+        if (not isinstance(explicit, (list, tuple)) or any(type(key) not in (str, int) for key in explicit)
+                or set(explicit) != set(keys) or len(explicit) != len(keys)):
+            raise ValueError('unsupported_input')
+        return explicit, '按指定期间顺序比较'
+    if all(type(key) is int or re.fullmatch(r'[+-]?[0-9]+', key) for key in keys):
+        numeric_keys = [int(key) for key in keys]
+        if len(set(numeric_keys)) == len(keys):
+            return sorted(keys, key=int), '按整数期间升序比较'
+    if all(isinstance(key, str) for key in keys):
+        for pattern, suffix in ((r'[0-9]{4}-[0-9]{2}-[0-9]{2}', ''), (r'[0-9]{4}-[0-9]{2}', '-01')):
+            if all(re.fullmatch(pattern, key) for key in keys):
+                try:
+                    return sorted(keys, key=lambda key: date.fromisoformat(key + suffix)), '按日期期间升序比较'
+                except ValueError:
+                    break
+    return list(keys), '按出现顺序比较'
+
+
 @_trace_function
 def judge(rows, metric, *, period_col='period', period_order=None, group_by=None, date_col=None,
-          numerator=None, denominator=None, standard_col=None, volume_col=None, is_rate=False,
-          flat_pct='1', sustained_changes=3, dominance_pct='55', missing_group_as_zero=False, emit=True):
+          numerator=None, denominator=None, standard_col=None, standard_numerator=None,
+          standard_rate_unit=None, volume_col=None, is_rate=False, rate_unit=None, flat_pct='1',
+          sustained_changes=3, dominance_pct='55', missing_group_as_zero=False, emit=True):
     """Return and optionally echo advisory arithmetic for adjacent periods.
 
-    Periods follow first appearance unless period_order explicitly lists all
-    periods chronologically. Rates are fractions; supply numerator and
-    denominator for weighted aggregation. In ratio mode metric labels the
-    computed rate, amount is the numerator and a standard rate is weighted by
-    the same denominator. Otherwise amounts and standards are additive; set
-    is_rate=True for one precomputed ratio per period, with no roll-up.
-    volume_col is the quantity for an additive amount. The latest pair is used
-    for group amount ranking and volume/price effects; missing groups are unknown unless explicitly
-    treated as zero. Calendar counts distinct observed local ISO dates and
+    ISO dates, ISO months and integer periods sort ascending by default.
+    Supply period_order for other labels or to override the order. For
+    is_rate=True supply rate_unit='fraction' or 'percent' for a precomputed
+    column. Computed rates and rate gaps are returned as fractions. Provide
+    numerator and denominator for weighted rates. A standard amount column
+    for such a ratio uses standard_numerator (divided by the same denominator).
+    An already computed standard rate uses standard_col and standard_rate_unit
+    ('fraction' or 'percent'); for a precomputed actual rate it defaults to
+    rate_unit. In amount mode, standard_col is additive.
+    volume_col is the quantity for an additive amount. Group amount ranking
+    and group volume/price effects use the latest pair. Missing groups are
+    unknown unless explicitly treated as zero. Calendar counts distinct observed local ISO dates and
     averages weekday amounts. Weekdays mean Monday-Friday; holidays are ignored.
+    Printed numbers use at most eight significant digits.
     """
     _event('use', 'judge')
     failure = {'status': 'insufficient_data', 'label': '数据不足', 'skipped': []}
     try:
         rows = _rows(rows)
         group_columns = _columns(group_by) if group_by is not None else []
-        optional_columns = (date_col, numerator, denominator, standard_col, volume_col)
+        optional_columns = (date_col, numerator, denominator, standard_col, standard_numerator, volume_col)
         _columns([metric, period_col])
         if (not rows
                 or any(column is not None and (not isinstance(column, str) or not column) for column in optional_columns)
@@ -611,39 +675,50 @@ def judge(rows, metric, *, period_col='period', period_order=None, group_by=None
             if type(key) not in (str, int) or key == '':
                 raise ValueError('unsupported_input')
             index_by_period[key].append(index)
-        order = list(index_by_period) if period_order is None else period_order
-        if (not isinstance(order, (list, tuple)) or any(type(key) not in (str, int) for key in order)
-                or set(order) != set(index_by_period) or len(order) != len(index_by_period)):
-            raise ValueError('unsupported_input')
+        order, order_basis = _judgement_period_order(list(index_by_period), period_order)
         rate = is_rate or numerator is not None
+        units = ('fraction', 'percent')
+        if (is_rate and rate_unit not in units) or (not is_rate and rate_unit is not None):
+            failure['hint'] = "预计算比率请设置 is_rate=True 和 rate_unit='fraction' 或 'percent'"
+            raise ValueError('unsupported_input')
+        if numerator and (is_rate or rate_unit is not None):
+            failure['hint'] = '提供 numerator 和 denominator 时会计算比率，无需设置 is_rate 或 rate_unit'
+            raise ValueError('unsupported_input')
+        if (standard_numerator and (not numerator or standard_col or standard_rate_unit is not None)
+                or standard_rate_unit is not None and (not rate or not standard_col or standard_rate_unit not in units)
+                or numerator and standard_col and standard_rate_unit is None):
+            failure['hint'] = '标准金额用 standard_numerator；标准率用 standard_col 和 standard_rate_unit'
+            raise ValueError('unsupported_input')
         amount_col = numerator or (None if rate else metric)
         measure_columns = list(dict.fromkeys(c for c in (
-            numerator or metric, denominator, standard_col, volume_col) if c is not None))
+            numerator or metric, denominator, standard_col, standard_numerator, volume_col) if c is not None))
         values = _judgement_values(rows, measure_columns)
         samples = [value for vector in values.values() for value in vector if value is not None]
         with localcontext() as context:
             context.prec = 2 * _precision(samples + [flat_pct, dominance_pct])
             summaries = [_judgement_period(values, index_by_period[key], metric, numerator, denominator,
-                         rate, standard_col, volume_col) for key in order]
+                         rate_unit, standard_col, standard_numerator, standard_rate_unit or rate_unit,
+                         volume_col) for key in order]
             comparisons = []
             for index, (previous, current) in enumerate(zip(summaries, summaries[1:])):
                 pair = {'previous_period': order[index], 'current_period': order[index + 1],
                         **_judgement_change(previous['value'], current['value'], rate, flat_pct)}
                 if denominator or volume_col:
                     pair['volume_price'] = _judgement_volume_price(previous, current, dominance_pct)
-                if standard_col:
-                    pair['standard'] = _judgement_standard(previous, current)
+                if standard_col or standard_numerator:
+                    pair['standard'] = _judgement_standard(previous, current, rate)
                 comparisons.append(pair)
             result = {'status': 'ok' if any(pair['status'] != 'insufficient_data' for pair in comparisons)
-                      else 'insufficient_data', 'metric': metric,
+                      else 'insufficient_data', 'metric': metric, 'period_order_basis': order_basis,
+                      'value_unit': 'fraction' if rate else 'amount',
                       'periods': [dict(period=key, **summary) for key, summary in zip(order, summaries)],
                       'comparisons': comparisons,
                       'trend': _judgement_trend([entry['value'] for entry in summaries], sustained_changes)}
             if result['status'] == 'insufficient_data':
                 result['label'] = '数据不足'
             if group_columns and comparisons:
-                result['group_ranking'] = _judgement_group_rank(rows, index_by_period[order[-2]],
-                    index_by_period[order[-1]], values, group_columns, amount_col, denominator or volume_col,
+                result['group_ranking'] = _judgement_group_rank(rows, index_by_period, order,
+                    values, group_columns, amount_col, denominator or volume_col,
                     dominance_pct, missing_group_as_zero)
             if date_col:
                 calendar = [_judgement_calendar(rows, index_by_period[key], values, date_col, amount_col,
