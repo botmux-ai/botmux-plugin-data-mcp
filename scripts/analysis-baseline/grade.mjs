@@ -1,4 +1,5 @@
 import { inspectMultiCharts } from './multi-chart-grade.mjs';
+import { checkJudgement } from './judgement-cases.mjs';
 // Scoring only: the model never receives these aliases or answer checks.
 const numberPattern=/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:%|亿|万)?/g;
 const plain=text=>String(text??'').normalize('NFKC').replace(/−|﹣/g,'-').replace(/\*\*/g,'');
@@ -262,8 +263,9 @@ export function grade(test,authored,workbooks=[],chartValidator){
  const rejectedList=withoutRejectedRateLists(withoutCode(markdown))!==withoutCode(markdown);
  const boundary=test.empty? /结果为空|空结果|没有(?:任何)?匹配记录|无匹配记录|未匹配到(?:任何)?记录|无符合条件的记录|没有记录|暂无数据|无数据|0\s*(?:行|条)/.test(withoutCode(markdown))&&!/不为空|非空|(?<!没)有匹配记录/.test(withoutCode(markdown))
   :test.zeroBaseline? (rejectedList||zeroRateConclusion.test(withoutCode(markdown)))&&!assertedPercent(markdown,test):true;
- return {keyNumbers,keyNumbersMatch:keyNumbers.every(k=>k.matched),charts,excel,boundary,
-  passed:keyNumbers.every(k=>k.matched)&&(charts.matched??true)&&charts.supported&&charts.countMatches&&(excel?.matched??true)&&boundary};
+ const judgement=test.judgement?checkJudgement(test.judgement,withoutCode(markdown)):undefined;
+ return {keyNumbers,keyNumbersMatch:keyNumbers.every(k=>k.matched),charts,excel,boundary,...(judgement?{judgement}:{}),
+  passed:(judgement?.matched??true)&&keyNumbers.every(k=>k.matched)&&(charts.matched??true)&&charts.supported&&charts.countMatches&&(excel?.matched??true)&&boundary};
 }
 export function summarize(records){
  const percentile=(values,p)=>values.length?values.slice().sort((a,b)=>a-b)[Math.max(0,Math.ceil(values.length*p)-1)]:null;

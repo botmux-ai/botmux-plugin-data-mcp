@@ -125,3 +125,7 @@ bun "$BOTMUX_FENCE_SCRIPT" -- node scripts/evaluate-analysis-baseline.mjs \
 可用 `--case hourly-zero,mom` 选指定题（仍各跑三次），`--list` 可查看同一套件的题目 ID。续跑保持相同的题目、顺序和配置。
 
 Claude 评测轨迹中，从第二个请求开始可记录 `prefixPreserved`，表示发给内网推理服务的模型模板和上一轮消息前缀是否一致。服务明确返回提示用量及缓存命中 Token 时，同时记录 `promptTokens` 和 `cachedTokens`。这些指标只在评测轨迹中保留，原始请求和比较用的哈希留在任务进程。前缀一致和实际缓存命中分别观察。
+
+### 判断评测
+
+显式选择 --suite judgement 可跑独立的 12 道合成题，含 10 道短题和 2 道简报题。先用 --suite judgement --list 查看范围。每题仍跑三次，默认 20 题保持原配置。文字规则用于识别指定的判断错误，评测结果仍需结合回答人工复核。
