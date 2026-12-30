@@ -1,6 +1,6 @@
 import { fstatSync, readSync } from 'node:fs';
 
-export const HELPER_FUNCTIONS = ['summarize', 'compare', 'chart', 'render_reply', 'check'];
+export const HELPER_FUNCTIONS = ['summarize', 'compare', 'chart', 'render_reply', 'check', 'judge'];
 export const HELPER_SKIP_REASONS = ['unsupported_input', 'missing_measure', 'non_numeric', 'all_null',
   'missing_date', 'invalid_date', 'invalid_group', 'group_limit', 'zero_total', 'zero_baseline',
   'date_gap', 'backend_unavailable', 'unsupported_chart', 'output_error'];
