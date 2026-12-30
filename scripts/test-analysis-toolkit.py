@@ -108,16 +108,16 @@ class Toolkit(unittest.TestCase):
         standard = pair['standard']
         self.assertEqual((standard['previous_state'],standard['current_state']), ('above','below'))
         self.assertTrue(standard['crossed'])
-        self.assertEqual(standard['distance'], 'wider')
+        self.assertEqual(standard['distance'], 'crossed')
+        self.assertEqual(standard['label'], '由高于标准转为低于标准')
+        self.assertEqual(standard['signed_gap_driver'], 'both')
         self.assertEqual(standard['display']['previous_gap'], {'signed':'+5','unsigned':'5'})
         self.assertEqual(standard['display']['current_gap'], {'signed':'-16','unsigned':'16'})
         self.assertEqual(standard['display']['signed_gap_change'], {'signed':'-21','unsigned':'21'})
-        self.assertEqual(standard['actual_distance_effect']+standard['standard_distance_effect'],
-                         standard['distance_change'])
         crossing = dm.judge([{'period':'A','actual':'.32','std':'.30'},
                              {'period':'B','actual':'.35','std':'.36'}], 'actual',
                             is_rate=True, rate_unit='percent', standard_col='std', emit=False)
-        self.assertEqual(crossing['comparisons'][0]['standard']['distance'], 'narrower')
+        self.assertEqual(crossing['comparisons'][0]['standard']['distance'], 'crossed')
         self.assertEqual(crossing['comparisons'][0]['standard']['actual_change'], Decimal('.0003'))
         self.assertEqual(crossing['comparisons'][0]['percentage_points'], Decimal('.03'))
         self.assertEqual(crossing['comparisons'][0]['standard']['display']['current_gap'],
@@ -127,6 +127,9 @@ class Toolkit(unittest.TestCase):
                                  standard_col='std', emit=False)['comparisons'][0]['standard']
         self.assertEqual(standard_only['distance_driver'], 'standard')
         self.assertFalse(standard_only['state_changed'])
+        self.assertEqual(standard_only['distance'], 'narrower')
+        self.assertEqual(standard_only['actual_distance_effect'] + standard_only['standard_distance_effect'],
+                         standard_only['distance_change'])
         invalid = dm.judge(rows+[{'period':'B','d':'unknown','amount':7}], 'amount',
                            date_col='d', standard_col='std', emit=False)
         self.assertEqual(invalid['comparisons'][0]['status'], 'ok')
@@ -161,9 +164,32 @@ class Toolkit(unittest.TestCase):
         self.assertEqual(standard['display']['standard_change'], {'signed':'+0.066666667pp','unsigned':'0.066666667pp'})
         self.assertEqual(standard['display']['current_gap'], {'signed':'-0.013333333pp','unsigned':'0.013333333pp'})
 
+    def test_judge_crossing_uses_the_signed_gap_even_if_absolute_distance_shrinks_or_stays_equal(self):
+        for actual, new_gap, change in (('.34','-.02','-.04'), ('.35','-.01','-.03')):
+            with self.subTest(actual=actual):
+                rows = [{'period':1,'actual':'.32','std':'.30'}, {'period':2,'actual':actual,'std':'.36'}]
+                standard = dm.judge(rows, 'actual', is_rate=True, rate_unit='percent', standard_col='std',
+                                    emit=False)['comparisons'][0]['standard']
+                self.assertEqual(standard['distance'], 'crossed')
+                self.assertEqual(standard['label'], '由高于标准转为低于标准')
+                self.assertEqual(standard['signed_gap_driver'], 'standard')
+                self.assertEqual(standard['previous_gap'] * 100, Decimal('.02'))
+                self.assertEqual(standard['current_gap'] * 100, Decimal(new_gap))
+                self.assertEqual(standard['signed_gap_change'] * 100, Decimal(change))
+                self.assertNotIn('distance_driver', standard)
+                self.assertNotIn('distance_change', standard['display'])
+
+        rows = [{'period':1,'actual':8,'std':10}, {'period':2,'actual':12,'std':11}]
+        standard = dm.judge(rows, 'actual', standard_col='std', emit=False)['comparisons'][0]['standard']
+        self.assertEqual(standard['label'], '由低于标准转为高于标准')
+        self.assertEqual(standard['signed_gap_driver'], 'actual')
+        self.assertEqual(standard['signed_gap_change'], 3)
+
     def test_judge_sorts_recognized_periods_and_discloses_fallback(self):
         for periods in [('2034-10-01','2034-10-02','2034-10-03','2034-10-04'),
-                        ('2034-09','2034-10','2034-11','2034-12'), (2,9,10,11), ('2','9','10','11')]:
+                        ('2034-09','2034-10','2034-11','2034-12'), (2,9,10,11), ('2','9','10','11'),
+                        ('2034-10-01T23:30:00','2034-10-02 00:00:00',
+                         '2034-10-02T01:00:00','2034-10-03 00:00:00')]:
             with self.subTest(periods=periods):
                 rows = [{'period':p,'a':index+1} for index,p in reversed(list(enumerate(periods)))]
                 result = dm.judge(rows, 'a', emit=False)
@@ -184,12 +210,34 @@ class Toolkit(unittest.TestCase):
         self.assertGreater(len(value.as_tuple().digits), 8)
         self.assertEqual(printed['periods'][0]['value'], Decimal('.28571429'))
         self.assertEqual(result['comparisons'][0]['volume_price']['display']['volume_effect'],
-                         {'signed':'+1.1428571','unsigned':'1.1428571'})
+                         {'signed':'+1.1429','unsigned':'1.1429'})
         with redirect_stdout(StringIO()) as stdout:
             tiny = dm.judge([{'period':1,'a':'1e-40'},{'period':2,'a':'2e-40'}], 'a')
-        self.assertEqual(tiny['comparisons'][0]['display']['difference'], {'signed':'+1e-40','unsigned':'1e-40'})
+        tiny_text = '0.' + '0' * 39 + '1'
+        self.assertEqual(tiny['comparisons'][0]['display']['difference'],
+                         {'signed':'+'+tiny_text,'unsigned':tiny_text})
+        self.assertIn('"difference":'+tiny_text, stdout.getvalue())
         self.assertEqual(json.loads(stdout.getvalue(), parse_float=Decimal)['comparisons'][0]['difference'],
                          Decimal('1e-40'))
+
+    def test_judge_large_amount_printing_preserves_integer_digits_and_cents(self):
+        rows = [{'period':period,'amount':amount,'group':'a'} for period,amount in enumerate(
+                ('123456789.01','1234567890.12','1236913568.96','1234567890.1199432'))]
+        with redirect_stdout(StringIO()) as stdout:
+            result = dm.judge(rows, 'amount', group_by='group')
+        raw = stdout.getvalue()
+        printed = json.loads(raw, parse_float=Decimal)
+        self.assertIn('"value":1234567890.12', raw)
+        self.assertIn('"difference":1111111101.11', raw)
+        self.assertIn('"difference":2345678.84', raw)
+        self.assertIn('"difference":-2345678.8401', raw)
+        self.assertEqual([pair['display']['difference'] for pair in printed['comparisons']],
+                         [{'signed':'+1111111101.11','unsigned':'1111111101.11'},
+                          {'signed':'+2345678.84','unsigned':'2345678.84'},
+                          {'signed':'-2345678.8401','unsigned':'2345678.8401'}])
+        self.assertEqual(printed['group_ranking']['largest_drag'][0]['change_amount'], Decimal('-2345678.8401'))
+        self.assertEqual(result['comparisons'][-1]['difference'], Decimal('-2345678.8400568'))
+        self.assertNotRegex(raw, r'\d[eE][+-]?[0-9]')
 
     def test_hours_zero_fill_and_bounds(self):
         rows=[{'d':'2034-02-03T02:12:00+02:00','n':'1.25'}, {'d':'2034-02-03T02:38:00+02:00','n':'2.75'}, {'d':'2034-02-03T02:00:00Z','n':9}]

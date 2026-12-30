@@ -332,11 +332,16 @@ def _period_summary(result, rows, measures, values, date_col, period, start, end
         _skip(result, 'periods', 'invalid_date')
 
 
-def _json(value):
-    """JSON with exact Decimal tokens, including in native chart data."""
-    if isinstance(value, Decimal): return str(value) if value.is_finite() else 'null'
-    if isinstance(value, dict): return '{' + ','.join(json.dumps(str(k), ensure_ascii=False) + ':' + _json(v) for k, v in value.items()) + '}'
-    if isinstance(value, (list, tuple)): return '[' + ','.join(map(_json, value)) + ']'
+def _json(value, decimal_text=str):
+    """JSON with exact Decimal tokens by default, including in native chart data."""
+    if isinstance(value, Decimal):
+        return decimal_text(value) if value.is_finite() else 'null'
+    if isinstance(value, dict):
+        parts = (json.dumps(str(key), ensure_ascii=False) + ':' + _json(item, decimal_text)
+                 for key, item in value.items())
+        return '{' + ','.join(parts) + '}'
+    if isinstance(value, (list, tuple)):
+        return '[' + ','.join(_json(item, decimal_text) for item in value) + ']'
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
@@ -393,17 +398,20 @@ def _judgement_direction(delta):
     return 'up' if delta > 0 else 'down' if delta < 0 else 'flat'
 
 
-_JUDGEMENT_DISPLAY_DIGITS = 8
+def _judgement_number_text(value):
+    if not value:
+        return '0'
+    if value.copy_abs() >= 1:
+        shown = format(value, '.4f')
+    else:
+        shown = format(Decimal(format(value, '.8g')), 'f')
+    return shown.rstrip('0').rstrip('.') if '.' in shown else shown
 
 
 def _judgement_display(value, suffix=''):
     if value is None:
         return None
-    magnitude = format(value.copy_abs(), f'.{_JUDGEMENT_DISPLAY_DIGITS}g') if value else '0'
-    digits, separator, exponent = magnitude.partition('e')
-    if '.' in digits:
-        digits = digits.rstrip('0').rstrip('.')
-    magnitude = digits + separator + exponent
+    magnitude = _judgement_number_text(value.copy_abs())
     sign = '-' if value < 0 else '+' if value > 0 else ''
     return {'signed': sign + magnitude + suffix, 'unsigned': magnitude + suffix}
 
@@ -479,37 +487,53 @@ def _judgement_volume_price(previous, current, dominance_pct):
             'volume_share_pct': volume_weight / total, 'price_share_pct': price_weight / total}
 
 
+def _judgement_gap_driver(change, actual_effect, standard_effect):
+    if not change:
+        return 'none'
+    actual_drives = _judgement_direction(actual_effect) == _judgement_direction(change)
+    standard_drives = _judgement_direction(standard_effect) == _judgement_direction(change)
+    if actual_drives and standard_drives:
+        return 'both'
+    return 'actual' if actual_drives else 'standard'
+
+
 def _judgement_standard(previous, current, rate):
     old_actual, new_actual = previous['value'], current['value']
     old_standard, new_standard = previous['standard'], current['standard']
     if None in (old_actual, new_actual, old_standard, new_standard):
         return {'status': 'insufficient_data', 'label': '数据不足'}
     old_gap, new_gap = old_actual - old_standard, new_actual - new_standard
+
     def level(gap):
         return 'above' if gap > 0 else 'below' if gap < 0 else 'at'
-    distance_change = abs(new_gap) - abs(old_gap)
-    # Average the two orders of moving actual and standard so a crossing is
-    # attributed symmetrically. The effects sum to the change in distance.
-    if_actual_moves = abs(new_actual - old_standard)
-    if_standard_moves = abs(old_actual - new_standard)
-    actual_effect = (if_actual_moves - abs(old_gap) + abs(new_gap) - if_standard_moves) / 2
-    standard_effect = distance_change - actual_effect
-    if not distance_change:
-        driver = 'none'
-    elif actual_effect * distance_change > 0 and standard_effect * distance_change > 0:
-        driver = 'both'
+
+    signed_gap_change = new_gap - old_gap
+    actual_change, standard_change = new_actual - old_actual, new_standard - old_standard
+    changes = {'previous_gap': old_gap, 'current_gap': new_gap, 'signed_gap_change': signed_gap_change,
+               'actual_change': actual_change, 'standard_change': standard_change}
+    crossed = (old_gap < 0 < new_gap) or (new_gap < 0 < old_gap)
+    if crossed:
+        label = '由高于标准转为低于标准' if old_gap > 0 else '由低于标准转为高于标准'
+        assessment = {'distance': 'crossed', 'label': label,
+                      'signed_gap_driver': _judgement_gap_driver(signed_gap_change, actual_change, -standard_change)}
     else:
-        driver = 'actual' if actual_effect * distance_change > 0 else 'standard'
-    changes = {'previous_gap': old_gap, 'current_gap': new_gap, 'signed_gap_change': new_gap - old_gap,
-               'actual_change': new_actual - old_actual, 'standard_change': new_standard - old_standard,
-               'distance_change': distance_change, 'actual_distance_effect': actual_effect,
-               'standard_distance_effect': standard_effect}
+        distance_change = abs(new_gap) - abs(old_gap)
+        # Average both orders of moving actual and standard; the effects sum to the distance change.
+        if_actual_moves = abs(new_actual - old_standard)
+        if_standard_moves = abs(old_actual - new_standard)
+        actual_effect = (if_actual_moves - abs(old_gap) + abs(new_gap) - if_standard_moves) / 2
+        standard_effect = distance_change - actual_effect
+        changes.update(distance_change=distance_change, actual_distance_effect=actual_effect,
+                       standard_distance_effect=standard_effect)
+        assessment = {
+            'distance': 'wider' if distance_change > 0 else 'narrower' if distance_change < 0 else 'unchanged',
+            'distance_driver': _judgement_gap_driver(distance_change, actual_effect, standard_effect),
+        }
     display = {key: _judgement_display(value * 100, 'pp') if rate else _judgement_display(value)
                for key, value in changes.items()}
     return {'status': 'ok', 'previous_state': level(old_gap), 'current_state': level(new_gap),
-            'state_changed': level(old_gap) != level(new_gap), 'crossed': old_gap * new_gap < 0,
-            'distance': 'wider' if distance_change > 0 else 'narrower' if distance_change < 0 else 'unchanged',
-            'distance_driver': driver, **changes, 'display': display}
+            'state_changed': level(old_gap) != level(new_gap), 'crossed': crossed,
+            **assessment, **changes, 'display': display}
 
 
 def _judgement_day(value):
@@ -592,20 +616,10 @@ def _judgement_group_rank(rows, index_by_period, order, values, columns,
             'largest_contribution': [e for e in changes if e['change_amount'] > 0 and e['change_amount'] == changes[-1]['change_amount']]}
 
 
-def _judgement_print_values(value):
-    if isinstance(value, Decimal):
-        return Decimal(0) if not value else Decimal(format(value, f'.{_JUDGEMENT_DISPLAY_DIGITS}g'))
-    if isinstance(value, dict):
-        return {key: _judgement_print_values(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_judgement_print_values(item) for item in value]
-    return value
-
-
 def _judgement_output(result, emit):
     if emit:
         try:
-            print(_json(_judgement_print_values(result)))
+            print(_json(result, _judgement_number_text))
         except (OSError, ValueError):
             pass
     return result
@@ -622,10 +636,16 @@ def _judgement_period_order(keys, explicit):
         if len(set(numeric_keys)) == len(keys):
             return sorted(keys, key=int), '按整数期间升序比较'
     if all(isinstance(key, str) for key in keys):
-        for pattern, suffix in ((r'[0-9]{4}-[0-9]{2}-[0-9]{2}', ''), (r'[0-9]{4}-[0-9]{2}', '-01')):
+        date_formats = (
+            (r'[0-9]{4}-[0-9]{2}-[0-9]{2}', date.fromisoformat),
+            (r'[0-9]{4}-[0-9]{2}', lambda key: date.fromisoformat(key + '-01')),
+            (r'[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?',
+             datetime.fromisoformat),
+        )
+        for pattern, parse in date_formats:
             if all(re.fullmatch(pattern, key) for key in keys):
                 try:
-                    return sorted(keys, key=lambda key: date.fromisoformat(key + suffix)), '按日期期间升序比较'
+                    return sorted(keys, key=parse), '按日期期间升序比较'
                 except ValueError:
                     break
     return list(keys), '按出现顺序比较'
@@ -638,7 +658,7 @@ def judge(rows, metric, *, period_col='period', period_order=None, group_by=None
           sustained_changes=3, dominance_pct='55', missing_group_as_zero=False, emit=True):
     """Return and optionally echo advisory arithmetic for adjacent periods.
 
-    ISO dates, ISO months and integer periods sort ascending by default.
+    ISO dates, ISO months, local timestamps and integer periods sort ascending by default.
     Supply period_order for other labels or to override the order. For
     is_rate=True supply rate_unit='fraction' or 'percent' for a precomputed
     column. Computed rates and rate gaps are returned as fractions. Provide
@@ -651,7 +671,9 @@ def judge(rows, metric, *, period_col='period', period_order=None, group_by=None
     and group volume/price effects use the latest pair. Missing groups are
     unknown unless explicitly treated as zero. Calendar counts distinct observed local ISO dates and
     averages weekday amounts. Weekdays mean Monday-Friday; holidays are ignored.
-    Printed numbers use at most eight significant digits.
+    Printed numbers use fixed-point notation, at most four fractional digits
+    for magnitudes of one or more, and eight significant digits below one.
+    Crossings use signed-gap attribution; other pairs compare absolute distance.
     """
     _event('use', 'judge')
     failure = {'status': 'insufficient_data', 'label': '数据不足', 'skipped': []}
