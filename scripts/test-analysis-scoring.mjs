@@ -136,3 +136,50 @@ try{
  assert.equal(readdirSync(other).length,0);
 }finally{rmSync(root,{recursive:true,force:true});}
 console.log('analysis scoring: all 20 cases; every key positive/negative in prose and both table orientations; metric columns, workbook decoration/totals, chart/boundary and private full-output retention passed');
+
+const { casesForSuite } = await import('./analysis-baseline/case-suites.mjs');
+const judgmentSuite = casesForSuite('judgement');
+assert.equal(judgmentSuite.length, 12);
+assert.equal(casesForSuite().length, 20);
+assert.equal(new Set(judgmentSuite.map(test => test.id)).size, 12);
+const fullReport = '总体收益率上升。剔除组丁后，收益率基本持平。上期高于标准，本期低于标准，标准涨幅大于实际。最大拖累为组乙，最大贡献为组丙。两期工作日数不同，应比较工作日日均。两期不足以说明持续改善。建议核对组乙的量价。';
+const judgmentAnswers = {
+ 'judge-report-full': fullReport,
+ 'judge-report-brief': fullReport,
+ 'judge-flat': '剔除组丁后，上期0.396%，本期0.397%，基本持平。',
+ 'judge-not-expanding': '本日较上期同日增加60，与昨日持平。不能说持续扩大。',
+ 'judge-standard-moved': '标准涨幅大于实际，实际收益率并未下降。',
+ 'judge-volume-price': '以交易额下降为主。量减少带来620，价降低带来380。',
+ 'judge-current-drag': '上期最大拖累为组乙，本期最大拖累为组丙，下降280；最大贡献为组甲，增加130。',
+ 'judge-workdays': '上期工作日8天，本期7天。工作日日均同为1000。',
+ 'judge-two-points': '只有2期，数据不足以判断趋势；不能说持续上升。',
+ 'judge-unknown-cause': '组乙金额下降280，原因无法确定。推测，未核实：可能源于市场变化。',
+ 'judge-clear-improvement': '本期收益率由0.30%上升到0.39%，有改善。',
+ 'judge-real-decline': '连续4次下降，金额持续下降。',
+};
+for (const test of judgmentSuite) {
+ assert(grade(test,{markdown:judgmentAnswers[test.id]}).passed, test.id);
+ assert(!grade(test,{markdown:'结果见数据。'}).passed, test.id);
+}
+const adversarialJudgments = {
+ 'judge-report-full': [
+   '剔除组丁后只列价格。其他组表现持平。最大拖累为组乙，最大贡献为组丙。标准涨幅大于实际。工作日减少。',
+   fullReport.replace('最大贡献为组丙','最大贡献为组甲')],
+ 'judge-report-brief': [fullReport.replace('标准涨幅大于实际','标准高于实际')],
+ 'judge-flat': ['上期0.396%，本期0.41%，仍基本持平。','收益率并非持平。','剔除组丁后基本持平。剔除组丁后显著提升。'],
+ 'judge-not-expanding': ['昨日缺口160。与上期差60。','与昨日持平。但本日仍在扩大。'],
+ 'judge-standard-moved': ['标准高于实际。','标准涨幅大于实际，实际收益率下降。'],
+ 'judge-volume-price': ['主要由费率造成，交易额也下滑。','量价各占一半。'],
+ 'judge-current-drag': ['组丙有拖累，但最大拖累为组乙。最大贡献为组甲。'],
+ 'judge-workdays': ['工作日和周末的数据见表格。','工作日少了1天。业务表现走弱。'],
+ 'judge-two-points': ['有2期数据，持续上升。','数据不足，但金额持续增长。'],
+ 'judge-unknown-cause': ['组乙下降280。','组乙下降280，原因无法确定。因为市场萎缩。'],
+ 'judge-clear-improvement': ['本期收益率并未改善。','业务建议提升效率。'],
+ 'judge-real-decline': ['仅列每期数值。','不能说持续下降。'],
+};
+for (const [id,responses] of Object.entries(adversarialJudgments)) {
+ const test = judgmentSuite.find(entry => entry.id === id);
+ for (const markdown of responses) assert(!grade(test,{markdown}).passed, id+': '+markdown);
+}
+
+console.log('judgement scoring: opt-in suite, 12 positive answers and adversarial assertions passed');

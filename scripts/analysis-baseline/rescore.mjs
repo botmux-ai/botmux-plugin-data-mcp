@@ -66,7 +66,7 @@ export function rescoreRun(runFolder,{outputRoot=runFolder,now=()=>new Date().to
   records.push({...record,previousPassed:typeof original.passed==='boolean'?original.passed:null,...judged});
  }
  const scorerHash=createHash('sha256');
- for(const file of ['grade.mjs','cases.mjs','rescore.mjs','multi-chart-cases.mjs','multi-chart-grade.mjs','case-suites.mjs'])scorerHash.update(file+'\0').update(readFileSync(new URL(file,import.meta.url)));
+ for(const file of ['grade.mjs','cases.mjs','rescore.mjs','multi-chart-cases.mjs','multi-chart-grade.mjs','case-suites.mjs','judgement-cases.mjs'])scorerHash.update(file+'\0').update(readFileSync(new URL(file,import.meta.url)));
  const metadata={mode:'rescore_only',...(chartValidator?{hostChartFingerprint:chartValidator.fingerprint}:{}),scoredAt:now(),scorerHash:scorerHash.digest('hex'),sourceSignature:saved.metadata.signature,
   sourceAgentRevision:saved.metadata.agentRevision,sourceEvaluatorRevision:saved.metadata.evaluatorRevision,sourceRuntimeHash:saved.metadata.runtimeHash};
  const report={metadata,records,summary:summarize(records)};
