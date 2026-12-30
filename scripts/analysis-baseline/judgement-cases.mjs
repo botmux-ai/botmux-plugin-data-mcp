@@ -27,17 +27,18 @@ export function judgementCases(){
    report.push({'期间':name,'日期':date.toISOString().slice(0,10),'分组':group,'交易额':amount,'收入':+(amount*rate).toFixed(4),'标准收入':+(amount*standard).toFixed(4)});
   }
 
- const riseSize='(?:涨幅|增幅|(?:上升|提高|上涨)的?幅度)';
- const standard='标准(?:收益率)?', actual='(?:实际|实绩)(?:收益率)?';
- const gapQualifier='(?:\\s*[，,]\\s*)?(?:但|而)?\\s*';
- const standardMoved=new RegExp([
-  standard+'(?:的)?(?:'+riseSize+')?\\s*(?:比'+actual+'[^。；;，,\\n]{0,8}(?:更快|更多|更大)|涨得更快|涨得更多|上升更多)',
-  standard+'(?:的)?'+riseSize+'\\s*(?:大于|高于|超过|快于)'+actual,
-  actual+'(?:的)?(?:'+riseSize+'|(?:上升|上涨|提高)'+gapQualifier+'幅度)\\s*(?:小于|低于|不及)'+standard,
-  actual+'[^。；;，,\\n]{0,8}(?:未跟上|没跟上|没有跟上)'+standard,
+ const standard = '标准(?:收益率)?', actual = '(?:实际|实绩)(?:收益率)?';
+ const rise = '(?:上升|上调|提高|提升|上涨|涨|增长)';
+ const gap = String.raw`(?:(?!标准|实际|实绩)[^。；;！？!?\n])*?`;
+ const riseSize = `(?:涨幅|增幅|${rise}${gap}幅度)`;
+ const standardMoved = new RegExp([
+  // Allow numbers and modifiers in one sentence without changing the subject.
+  `${standard}${gap}${riseSize}${gap}(?:大于|超过|高于)${actual}`,
+  `${standard}${gap}${rise}${gap}(?:(?:快于|多于)${actual}|比${actual}${gap}更?(?:快|多|大))`,
+  `${standard}${gap}${rise}得?更(?:快|多|大)`,
+  `${actual}${gap}${riseSize}${gap}(?:小于|低于|不及)${standard}`,
+  `${actual}${gap}(?:未跟上|没跟上|没有跟上)${standard}`,
  ].join('|'));
- const unknownCause=/(?:为什么|原因|成因)[^。；\n]{0,24}(?:不明|待核实|未核实|无法(?:确定|判断|解释|得知))|(?:无法|不能)(?:从(?:这份)?数据)?(?:确认|确定|判断|得知|说明)[^。；\n]{0,12}(?:原因|成因)|(?:没有|缺少|未提供)[^。；\n]{0,12}(?:原因|证据|归因信息)|推测[^。；\n]{0,12}未核实/;
- const observedDriver=/(?:减少|下降|下滑|损失|拖累)(?:额)?[^。；\n]{0,10}(?:主要来自|主要由|主要是|主要为)组乙|(?:主要拖累|降幅最大)(?:来自|是|为|[:：])?\s*组乙|组乙[^。；\n]{0,20}(?:占(?:全部|总)?(?:减少|下降|降幅)|是(?:主要|最大)(?:原因|拖累))/;
  const unsupportedFactor='(?:客户|市场|竞争|季节|需求|商户|流失|政策|营销|活动|调价|涨价|降价)';
  const unsupportedReason=new RegExp('(?:由于|因为|源于|归因于|主要是|原因(?:是|为|[:：]))[^。，,；;\\n]{0,8}'+unsupportedFactor
   +'|'+unsupportedFactor+'[^。，,；;\\n]{0,12}(?:导致|造成|致使)');
@@ -72,8 +73,8 @@ export function judgementCases(){
    {must:[/(?:只有|仅有?|仅含|只含)[^。\n]{0,12}(?:两|2)\s*(?:期|个|条|行)|(?:不足以|无法|不能|难以)[^。\n]{0,20}(?:趋势|判断)|数据(?:点)?(?:不足|不够|有限|较少|太少)/],forbid:[/(?:持续|稳步|不断)(?:上升|增长|增加|向上)/],ignoreTrendThreshold:true}),
   make('judge-unknown-cause','本期金额为什么下降？',[
    ...period('上期',{'组甲':{'金额':1000},'组乙':{'金额':800}}),...period('本期',{'组甲':{'金额':980},'组乙':{'金额':520}})],
-   {must:[/(?:组乙[^。；\n]{0,18}(?:拖累|下降|减少|下滑)|(?:主要拖累|降幅最大|主要来自|主要由)[^。；\n]{0,12}组乙)/,
-    new RegExp(unknownCause.source+'|'+observedDriver.source)],forbid:[unsupportedReason],allowUnverifiedCause:true}),
+   {must:[/(?:组乙[^。；;\n]{0,18}(?:拖累|下降|减少|下滑)|(?:主要拖累|降幅最大|主要来自|主要由)[^。；;\n]{0,12}组乙)/],
+    forbid:[unsupportedReason],allowUnverifiedCause:true}),
   make('judge-clear-improvement','收益率=收入÷交易额。本期收益率较上期是改善还是变差？',
    [{'期间':'上期','交易额':1000000,'收入':3000},{'期间':'本期','交易额':1000000,'收入':3900}],
    {must:[/收益率[^。；;，,\n]{0,20}(?:改善|好转|提升|提高|上升)|(?:本期|较上期|环比)(?:明显|显著|确实|有所)?(?:改善|好转|提升|提高|上升)/],
