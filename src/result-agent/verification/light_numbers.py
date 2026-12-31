@@ -9,6 +9,8 @@ import math
 import re
 import unicodedata
 from decimal import Decimal, localcontext
+from fractions import Fraction
+from arithmetic_numbers import Quantity, derived_positions
 
 NUMBER = re.compile(
     r'(?<![A-Za-z0-9_.])(?P<value>[+−﹣－＋-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)'
@@ -213,6 +215,38 @@ class ResultCounts:
         return (named or set(self.groups.values())) == {number}
 
 
+
+ARITHMETIC_UNIT = re.compile(r'(?:条[ \t]*记录|个[ \t]*分组|个[ \t]*组|工作日|交易日|自然日|小时|分钟|户|笔|单|行|天|日|家|人|个|条|次|倍)')
+
+
+def arithmetic_quantity(text, match, direction, currency):
+    if direction == 0: return None
+    raw = match['value'].translate(DISPLAY_SIGNS).replace(',', '')
+    display = numeric(raw)
+    if display is None: return None
+    sign = raw[0] if raw[0] in '+-' else ''
+    if direction and sign and sign != ('-' if direction < 0 else '+'): return None
+    if direction == -1 and not sign: display = display.copy_negate()
+    suffix = (match['suffix'] or '').strip()
+    trailing = ARITHMETIC_UNIT.match(text[match.end():match.end() + 24].lstrip(' \t*_`'))
+    tail = trailing[0].replace(' ', '').replace('\t', '') if trailing else ''
+    scale = displayed_scales(suffix)[0]
+    kind = 'number'
+    if suffix in PERCENT:
+        kind, unit, display_unit = 'percent', 'percent', '%'
+    elif suffix.lower() in PERCENTAGE_POINT:
+        kind, unit, display_unit = 'points', 'points', 'pp'
+    elif tail == '倍' and not suffix and not currency:
+        kind, unit, display_unit = 'times', 'times', '倍'
+    else:
+        unit = currency or ('元' if suffix.endswith('元') else tail)
+        display_unit = suffix or unit
+        if suffix and unit and not suffix.endswith(unit): display_unit += unit
+    factor = Fraction(scale)
+    return Quantity(Fraction(display) * factor, Fraction(10) ** display.as_tuple().exponent * factor,
+                    kind, unit, display_unit, sign, direction)
+
+
 def mark_unmatched(text, sources, resources=(), repair=None, counts=None):
     """Mark only the unmatched token and keep an internal, bounded repair list."""
     # Dates and protocol references are metadata. Resource strings have already
@@ -227,31 +261,47 @@ def mark_unmatched(text, sources, resources=(), repair=None, counts=None):
     ends, details = [], []
     issue_index = 0
     length_change = 0
+    pending, operands, targets = {}, {}, {}
 
-    def replace(match):
-        nonlocal issue_index, length_change
+    def check(match):
         direction = adjacent_direction(text, match)
         computed = direction is not None or computed_description(text, match)
-        if any(match.start() < end and match.end() > start for start, end in resource_spans): return match[0]
+        if any(match.start() < end and match.end() > start for start, end in resource_spans): return
         for start, end, value in protected:
             if match.start() < end and match.end() > start:
-                if not computed or not re.fullmatch(r'[0-9]+[ \t]*(?:天|日)', value): return match[0]
+                if not computed or not re.fullmatch(r'[0-9]+[ \t]*(?:天|日)', value): return
         # Small unformatted integers commonly describe list sizes/ranks. Keep
         # currency, scale, percentage, decimal and grouped formats in scope.
         before, after = match.start() - 1, match.end()
         while before >= 0 and text[before] in ' \t': before -= 1
         while after < len(text) and text[after] in ' \t': after += 1
-        currency = (before >= 0 and unicodedata.category(text[before]) == 'Sc'
-                    or after < len(text) and unicodedata.category(text[after]) == 'Sc')
+        currency = next((text[i] for i in (before, after) if 0 <= i < len(text)
+                         and unicodedata.category(text[i]) == 'Sc'), '')
         if not currency and not (match['suffix'] or '').strip() and re.fullmatch(r'[+-]?[0-9]+', match['value'].translate(DISPLAY_SIGNS)):
             value = numeric(match['value'])
-            if not computed and value is not None and abs(value) < 100: return match[0]
+            if not computed and value is not None and abs(value) < 100: return
         sources.checked += 1
+        position = match.start()
+        quantity = arithmetic_quantity(text, match, direction, currency)
         if sources.matches(match, direction):
-            return match[0]
+            if quantity is not None: operands[position] = quantity
+            return
         if counts is not None and not currency and direction is None and counts.matches(text, match):
             counts.used = True
-            return match[0]
+            if quantity is not None: operands[position] = quantity
+            return
+        pending[position] = currency
+        if quantity is not None: targets[position] = quantity
+
+    for match in NUMBER.finditer(text):
+        check(match)
+    derived = derived_positions(text, operands, targets) if operands and targets else set()
+
+    def replace(match):
+        nonlocal issue_index, length_change
+        position = match.start()
+        if position not in pending or position in derived: return match[0]
+        currency = pending[position]
         issue_index += 1
         recomputed = repair.get(issue_index) if repair else None
         if recomputed is not None:

@@ -172,7 +172,7 @@ for (const file of ['dm_analysis.py', 'sitecustomize.py']) {
   cpSync(join(sourceRoot, 'result-agent', 'python', file), join(outputPython, file));
 }
 mkdirSync(join(outputRoot, 'result-agent', 'verification'), {recursive:true});
-for (const file of ['numeric_check.py','light_numbers.py','execution_files.py','task_diagnostics.py']) cpSync(join(sourceRoot,'result-agent','verification',file), join(outputRoot,'result-agent','verification',file));
+for (const file of ['numeric_check.py','light_numbers.py','arithmetic_numbers.py','execution_files.py','task_diagnostics.py']) cpSync(join(sourceRoot,'result-agent','verification',file), join(outputRoot,'result-agent','verification',file));
 copyStaticFiles(join(repoRoot, 'skills'), join(outputRoot, 'skills'));
 await generateCliCommandIndex();
 await generateMcpIndex();

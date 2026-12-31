@@ -1,4 +1,5 @@
 import json
+import random
 import sys
 import unittest
 from decimal import Decimal
@@ -178,6 +179,100 @@ class NumericExecutionCheck(unittest.TestCase):
         result = check(body, repair_outputs=['1: 87654.32'], raster_chart=True)
         self.assertEqual(result['unmatched_count'], 0)
         self.assertEqual(result['markdown'], body + '\n\n图片数据未经程序核对。')
+
+    def test_arithmetic_confirms_only_supported_local_calculations(self):
+        cases = [
+            ('上期金额 1240 元，本期金额 1550 元，增加 310 元，增长 25.0%。', ['1240','1550']),
+            ('样本 291 件、总数 970 件，占比 30.0%。', ['291','970']),
+            ('上期 0.32%，本期 0.35%，上升 0.03 个百分点。', ['0.32%','0.35%']),
+            ('两个量为 750 笔与 300 笔，前者是后者的 2.5 倍。', ['750','300']),
+            ('由 81.27 元降至 66.12 元，下降 15.15 元。', ['81.27','66.12']),
+        ]
+        for body, observed in cases:
+            with self.subTest(body=body):
+                self.assertEqual(check(body, observed)['markdown'], body)
+
+    def test_arithmetic_keeps_wrong_digits_directions_unverified_and_cross_sentence_values_marked(self):
+        cases = [
+            ('上期 1240 元，本期 1550 元，增量 311 元。', ['1240','1550'], '311 元'),
+            ('上期 1240 元，本期 1550 元，下降 310 元，下降 25.0%。', ['1240','1550'], '310 元'),
+            ('上期 1240 元，本期 1550 元，差额 -310 元。', ['1240','1550'], '-310 元'),
+            ('上期 -1240 元，本期 -930 元，下降 25.0%。', ['-1240','-930'], '25.0%'),
+            ('上期 1240 元，本期 1550 元，增加 310 元。', ['1240'], '310 元'),
+            ('上期 1240 元。本期 1550 元，增加 310 元。', ['1240','1550'], '310 元'),
+            ('上期 1240 元，本期 1550 笔，差额 310 元。', ['1240','1550'], '310 元'),
+            ('12:30 的结果为 780，差额为 768。', ['12','30','780'], '768'),
+        ]
+        for body, observed, marked in cases:
+            with self.subTest(body=body):
+                self.assertIn(marked+'（未核对）', check(body, observed)['markdown'])
+        bad_direction = check(cases[1][0], cases[1][1])
+        self.assertIn('25.0%（未核对）', bad_direction['markdown'])
+
+    def test_arithmetic_accepts_previous_row_but_not_earlier_rows_or_index_fields(self):
+        body = ('序号 | 金额 | 差额 | 环比\n--- | --- | --- | ---\n'
+                '201 | 1440 元 | — | —\n202 | 1800 元 | 增加 360 元 | 增长 25.0%\n'
+                '203 | 1900 元 | 增加 460 元 | 50.0%')
+        result = check(body, ['201','202','203','1440','1800','1900'])
+        self.assertIn('增加 360 元 | 增长 25.0%', result['markdown'])
+        self.assertIn('增加 460 元（未核对）', result['markdown'])
+        self.assertIn('50.0%（未核对）', result['markdown'])
+        index = '序号 | 金额 | 差额\n--- | --- | ---\n201 | 1440 | 1239'
+        self.assertIn('1239（未核对）', check(index, ['201','1440'])['markdown'])
+
+    def test_arithmetic_does_not_chain_and_propagates_only_equal_displays(self):
+        body = ('上期 1240 元，本期 1550 元，增加 310 元，另一个差额 930 元。'
+                '再次说明差额为 310 元。其他金额 310 笔。另称减少 310 元。')
+        result = check(body, ['1240','1550'])
+        self.assertIn('增加 310 元，另一个差额 930 元（未核对）', result['markdown'])
+        self.assertIn('再次说明差额为 310 元。', result['markdown'])
+        self.assertIn('310（未核对） 笔', result['markdown'])
+        self.assertIn('减少 310 元（未核对）', result['markdown'])
+        precision = '上期 44.127 元，本期 56.468 元，差额 12.3 元。再次说明差额为 12.30 元。'
+        result = check(precision, ['44.127','56.468'])
+        self.assertIn('差额 12.3 元。', result['markdown'])
+        self.assertIn('差额为 12.30 元（未核对）', result['markdown'])
+
+    def test_arithmetic_caps_inputs_and_preserves_numbered_recheck(self):
+        values = [1590 + 17 * i for i in range(15)]
+        for limit, expected in [(14, 0), (15, 1)]:
+            seen = values[:limit]
+            body = '、'.join(f'{value} 元' for value in seen) + '，首两项相差 17 元。'
+            self.assertEqual(check(body, list(map(str, seen)))['unmatched_count'], expected)
+        body = '上期 1240 元，本期 1550 元，增加 310 元。另有 9999 元。'
+        first = check(body, ['1240','1550'])
+        self.assertEqual(first['unmatched_details'][0]['number'], '9999 元')
+        self.assertEqual(check(body, ['1240','1550'], repair_outputs=['1: 9999'])['markdown'], body)
+
+    def test_arithmetic_synthetic_digit_mutations_stay_below_one_percent(self):
+        randomizer = random.Random(2 ** 11 + 31)
+        leaks = attempts = 0
+        for _ in range(425):
+            older = randomizer.randrange(1800, 8500)
+            delta = randomizer.randrange(130, 977)
+            newer = older + delta
+            other = randomizer.randrange(500, 1700)
+            rate_before = Decimal(randomizer.randrange(110, 340)) / 100
+            rate_after = rate_before + Decimal(randomizer.randrange(30, 82)) / 100
+            cases = [
+                (f'上期 {older} 元，本期 {newer} 元，另有 {other} 元，增加 ', str(delta), ' 元。',
+                 [str(older), str(newer), str(other)]),
+                (f'样本 {older} 笔，总数 {newer} 笔，另列 {other} 笔，占比 ',
+                 f'{Decimal(older) / newer * 100:.2f}', '%。', [str(older), str(newer), str(other)]),
+                (f'上期 {older} 元，本期 {newer} 元，另有 {other} 元，增长 ',
+                 f'{Decimal(delta) / older * 100:.2f}', '%。', [str(older), str(newer), str(other)]),
+                (f'上期 {rate_before}%，本期 {rate_after}%，上升 ', f'{rate_after-rate_before:.2f}',
+                 ' 个百分点。', [f'{rate_before}%', f'{rate_after}%']),
+                (f'两个量分别为 {newer} 笔和 {older} 笔，前者是后者的 ',
+                 f'{Decimal(newer) / older:.3f}', ' 倍。', [str(newer), str(older)]),
+            ]
+            for before, value, after, observed in cases:
+                position = randomizer.choice([i for i, char in enumerate(value) if char.isdigit()])
+                replacement = str((int(value[position]) + randomizer.randrange(1, 10)) % 10)
+                changed = value[:position] + replacement + value[position + 1:]
+                attempts += 1
+                leaks += check(before + changed + after, observed)['unmatched_count'] == 0
+        self.assertLessEqual(leaks * 100, attempts, f'{leaks}/{attempts} synthetic mutations cleared')
 
     def test_number_marking_never_rewrites_urls_or_attachment_names(self):
         link = '[参考 87654.32](https://synthetic.invalid/report/76543.21?count=12345)'
