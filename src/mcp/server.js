@@ -2365,7 +2365,7 @@ function toolSchemas() {
     },
     {
       name: 'inspect_ck_subjects_by_table',
-      description: 'List effective direct and inherited SELECT holders for explicit tables in the permission-audit data source. Check returned scope. When cluster nodes are identical, results contains the common records and node_results_omitted points to results. row_policy_status marks each requested object as present, absent, or unknown for applicable rules on the object, its database, and verified Distributed backing tables. If present, full_table refers to the SELECT grant and does not establish access to all rows. Use the row-policy audit for assignments. View sources are outside this check. Fixed template. Never accepts SQL.',
+      description: 'List effective direct and inherited SELECT holders for explicit tables in the permission-audit data source. Check returned scope. When cluster nodes are identical, results contains the common records and node_results_omitted points to results. row_policy_status marks each requested object as present, absent, or unknown for applicable rules on the object, its database, and verified Distributed backing tables. For ordinary and materialized views, a rule on the view or its database yields present. Otherwise the view is unknown because its source tables were not checked. Audit those source tables directly. full_table describes the SELECT grant and does not establish access to all rows. Use the row-policy audit for assignments. Fixed template. Never accepts SQL.',
       inputSchema: {
         type: 'object',
         properties: {
