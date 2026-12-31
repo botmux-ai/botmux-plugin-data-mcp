@@ -50,6 +50,32 @@ for(const [input,expected] of [
  assert.equal(separateTableNotes(input),expected);
  assert.equal(separateTableNotes(expected),expected,'table-note separation is idempotent');
 }
+const sixColumns='| 合成甲 | 合成乙 | 合成丙 | 合成丁 | 合成戊 | 合成己 |';
+const shortDivider='| :--- | ---: | :---: | --- | --- |';
+const fullDivider='| :--- | ---: | :---: | --- | --- | --- |';
+for(const newline of ['\n','\r\n']){
+ const table=[sixColumns,shortDivider,'| 1 | 2 | 3 | 4 | 5 | 6 |'].join(newline);
+ const repaired=table.replace(shortDivider,fullDivider);
+ const excess=table.replace(shortDivider,fullDivider+' :--- |');
+ assert.equal(separateTableNotes(table),repaired);
+ assert.equal(separateTableNotes(excess),repaired);
+ assert.equal(separateTableNotes(repaired),repaired);
+ const fenced=['```markdown',table,'```'].join(newline);
+ assert.equal(separateTableNotes(fenced),fenced);
+}
+for (const [header, divider, body, expectedDivider] of [
+ ['a | b | c', '--- | ---', '1 | 2 | 3', '--- | --- | ---'],
+ ['a | b | c', '| :--- | ---:', '1 | 2 | 3', '| :--- | ---: | ---'],
+ ['| a | b | c |', '---: | :--- |', '| 1 | 2 | 3 |', '---: | :--- | --- |'],
+ ['a | b | c', '--- | :--- | :---: | ---:', '1 | 2 | 3', '--- | :--- | :---:'],
+]) {
+ const input = [header, divider, body].join('\n');
+ const expected = [header, expectedDivider, body].join('\n');
+ assert.equal(separateTableNotes(input), expected);
+ assert.equal(separateTableNotes(expected), expected);
+}
+const escaped='| 合成甲 \\| 合成乙 | 值 |\n| :---: |';
+assert.equal(separateTableNotes(escaped),'| 合成甲 \\| 合成乙 | 值 |\n| :---: | --- |');
 const plugin=dirname(dirname(fileURLToPath(import.meta.url)));
 const root=mkdtempSync(join(tmpdir(),'numeric-delivery-')),home=join(root,'plugin'),envfile=join(root,'host.env');
 const sentinel='SYNTHETIC_PRIVATE_NUMERIC_CANARY';
