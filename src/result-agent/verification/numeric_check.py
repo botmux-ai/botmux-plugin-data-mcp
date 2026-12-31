@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import sys
+from collections import Counter
 from light_numbers import CHART, UNMATCHED_MARK, NumericSources, mark_unmatched
 
 POLICY = 'numeric-source-v3'
@@ -61,7 +62,7 @@ def verify(request):
     if fallback:
         text = source_table(envelope)
     has_chart = CHART.search(text) is not None
-    text, marker_ends, details = mark_unmatched(text, sources, request.get('resource_urls', []))
+    text, marker_ends, details, matched = mark_unmatched(text, sources, request.get('resource_urls', []))
     unmatched = len(marker_ends)
     errors = [{'kind': 'narrative', 'code': 'unbound_quantitative_text'}] if unmatched else []
     if fallback: errors.append({'kind': 'candidate', 'code': 'no_deliverable_content'})
@@ -88,11 +89,12 @@ def verify(request):
     if input_cut and output_cut:
         final_body, _ = truncate(text, 50000 - len(footer(unmatched)))
     visible = sum(end <= len(final_body) for end in marker_ends)
+    checked_tokens = Counter(token for end, token in matched if end <= len(final_body))
     text = final_body + (TRUNCATED if input_cut or output_cut else '') + footer(visible)
     kinds = (['source'] if source_count else []) + (['execution'] if request.get('execution_outputs') else [])
     digest = hashlib.sha256('\n'.join(str(v) for v in sorted(sources.values)).encode()).hexdigest()
     return {'policy': POLICY, 'status': 'partial' if errors or incomplete_source else 'verified' if sources.checked else 'not_applicable',
-            'markdown': text, 'checked_count': sources.checked - unmatched, 'unmatched_count': unmatched, 'unmatched_types': sources.unmatched_types, 'unmatched_details': details, 'errors': errors,
+            'markdown': text, 'checked_count': sources.checked - unmatched, 'unmatched_count': unmatched, 'unmatched_types': sources.unmatched_types, 'unmatched_details': details, 'checked_tokens': dict(checked_tokens), 'errors': errors,
             'source_audit': {'kinds': kinds, 'count': len(sources.values), 'hash': digest}}
 
 

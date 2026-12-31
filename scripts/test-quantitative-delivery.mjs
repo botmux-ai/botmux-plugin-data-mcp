@@ -76,9 +76,9 @@ const server=createServer(async(req,res)=>{
  }
  calls++;
  const repairing=request.prompt.includes('one private numerical repair');
- if(repairing && mode==='repair_success'){
+ if(repairing && ['repair_success','repair_attachment'].includes(mode)){
   const executionScript=calculation+'pending=json.loads(Path("repair.json").read_text())\nassert pending["issues"][0]["number"]=="0.53"\nassert "合计 0.53" in pending["issues"][0]["context"]\nassert "结论保留" in pending["candidate"]\nprint(total)';
-  res.end(JSON.stringify({replyFile:'合计 5.30。结论保留。',executionScript}));return;
+  res.end(JSON.stringify({replyFile:'合计 5.30。结论保留。',executionScript,fileContents:{document:'SYNTHETIC_REPAIR_FILE'}}));return;
  }
  if(repairing && mode==='repair_worse'){
   res.end(JSON.stringify({replyFile:'合计 87654.32。占比 65.43%。结论保留。',executionScript:calculation}));
@@ -100,8 +100,8 @@ const server=createServer(async(req,res)=>{
  if(mode==='count_missing')reply='共 9 个工作日。8 天反超。最高为 9.90。结论保留。';
  if(mode==='count_source'){executionScript=undefined;reply=`近6天记录数：${queryCountValue} 条。共 ${queryTotalValue} 行。结论保留。`;}
  if(mode==='computed')reply='合计 5.30。日均 2.65。标准差 0.55。环比 52.38%。结论保留。';
- if(['wrong','wrong_no_diagnostic','repair_success','repair_worse'].includes(mode))reply='合计 0.53。结论保留。';
- if(mode==='repair_success')executionScript=undefined;
+ if(['wrong','wrong_no_diagnostic','repair_success','repair_attachment','repair_worse'].includes(mode))reply='合计 0.53。结论保留。';
+ if(['repair_success','repair_attachment'].includes(mode))executionScript=undefined;
  if(mode==='foreign_execution')reply='合计 5.30。结论保留。';
  if(mode==='no_execution'){executionScript=undefined;reply='合计 5.30。结论保留。';}
  if(mode==='percent_bad')reply='占比 0.3962%。结论保留。';
@@ -115,7 +115,7 @@ const server=createServer(async(req,res)=>{
  if(mode==='model_draft')reply='SYNTHETIC_DRAFT_ONLY 87654.32。结论保留。\n';
  if(['table_note','model_table_note'].includes(mode))reply=syntheticTable+'\n'+syntheticNote;
  if(mode==='model_table_note')reply=syntheticTable+'\n注：87654.32 | SYNTHETIC。说明保留。';
- res.end(JSON.stringify(mode==='cli_crash'||mode==='cli_retry'&&calls===1?{fail:true}:{markdown:['model_draft','model_table_note'].includes(mode)?reply:'Prepared reply file.',...(['helper_table','model_draft','model_table_note'].includes(mode)?{}:{replyFile:reply}),executionScript,failedExecutionFirst:['retry_file','retry_print'].includes(mode),...(mode==='foreign_execution'?{executionTurnId:'different-synthetic-turn'}:{})}));
+ res.end(JSON.stringify(mode==='cli_crash'||mode==='cli_retry'&&calls===1?{fail:true}:{markdown:['model_draft','model_table_note'].includes(mode)?reply:'Prepared reply file.',...(['helper_table','model_draft','model_table_note'].includes(mode)?{}:{replyFile:reply}),executionScript,failedExecutionFirst:['retry_file','retry_print'].includes(mode),...(mode==='foreign_execution'?{executionTurnId:'different-synthetic-turn'}:{}),fileContents:{document:'SYNTHETIC_FIRST_FILE'}}));
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;
 writeFileSync(envfile,[`DATA_MCP_RESULT_MODEL_ENDPOINT=http://127.0.0.1:${port}/v1/chat/completions`,
@@ -132,11 +132,11 @@ async function run(name='deliver_query_result_for_user',gate=true,pluginHome=hom
  DATA_MCP_SERVICE_SOCKET_PATH:'disabled',DATA_MCP_RUN_QUERY_ENDPOINT:`http://127.0.0.1:${port}/query`,DATA_MCP_RESULT_DELIVERY_READ_POLICY:'receipt-only',DATA_MCP_NUMERIC_VERIFICATION_TEST_APP_ID:gate?'cli_synthetic':''}),stdio:['pipe','pipe','pipe']});
  let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
  const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',code=>{try{assert.equal(code,0);assert(!err.includes(sentinel));resolve(out.trim().split('\n').map(JSON.parse));}catch(e){reject(e);}})});
- child.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{query_plan_id:'qplan_synthetic',sql:'SELECT fixture',question:'查看合成结果',requested_outputs:['analysis']},_meta:{botmuxTrustedCaller:actor}}})+'\n');
+ child.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{query_plan_id:'qplan_synthetic',sql:'SELECT fixture',question:'查看合成结果',requested_outputs:mode==='repair_attachment'?['analysis','document']:['analysis']},_meta:{botmuxTrustedCaller:actor}}})+'\n');
  const reply=(await done)[0];replies.push(JSON.stringify(reply?.result?.content));return reply;
 }
 try{
- for(mode of ['good','computed','count_printed','count_missing','count_source','wrong','wrong_no_diagnostic','no_execution','foreign_execution','percent_bad','percent_good','table','table_note','model_table_note','file_only','retry_file','retry_print','helper_table','sparse_table','model_draft','qualitative','empty','cli_retry','cli_crash','repair_success','repair_worse']){
+ for(mode of ['good','computed','count_printed','count_missing','count_source','wrong','wrong_no_diagnostic','no_execution','foreign_execution','percent_bad','percent_good','table','table_note','model_table_note','file_only','retry_file','retry_print','helper_table','sparse_table','model_draft','qualitative','empty','cli_retry','cli_crash','repair_success','repair_attachment','repair_worse']){
   const caseHome=mode==='wrong_no_diagnostic'?join(root,'unavailable-diagnostics'):home;
   if(mode==='wrong_no_diagnostic'){
    mkdirSync(join(caseHome,'active-results-v1'),{recursive:true,mode:0o700});
@@ -146,9 +146,13 @@ try{
   const visible=JSON.stringify(result.result.content);assert(!visible.includes(sentinel));assert(!visible.includes('5.30'));assert(!visible.includes(root));
   const delivery=result.result._meta?.botmuxHostDelivery;assert(delivery);
   if(mode==='cli_crash')assert(delivery.markdown.includes('错误编号'));
-  else if(mode==='repair_success'){
+  else if(['repair_success','repair_attachment'].includes(mode)){
    assert.equal(delivery.markdown,'合计 5.30。结论保留。');
    assert(!visible.includes('5.30'));assert(!visible.includes('0.53'));
+   if(mode==='repair_attachment'){
+    assert.equal(delivery.files.length,1);
+    assert.equal(readFileSync(delivery.files[0].path,'utf8'),'SYNTHETIC_FIRST_FILE');
+   }
   }
   else if(mode==='repair_worse'){
    assert(delivery.markdown.includes('0.53（未核对）'));assert(!delivery.markdown.includes('87654.32'));
@@ -187,16 +191,16 @@ try{
   }
   assert(!delivery.markdown.includes('未能采集'));assert(!delivery.markdown.includes('failed_command'));
   const repairedModes=['count_missing','wrong','wrong_no_diagnostic','no_execution','foreign_execution','percent_bad','table',
-   'model_table_note','sparse_table','model_draft','repair_success','repair_worse'];
+   'model_table_note','sparse_table','model_draft','repair_success','repair_attachment','repair_worse'];
   assert.equal(queryCalls-before,1);
-  if(repairedModes.includes(mode) && !['repair_success','repair_worse'].includes(mode)){
+  if(repairedModes.includes(mode) && !['repair_success','repair_attachment','repair_worse'].includes(mode)){
    assert(calls===1||calls===2,mode);
   }else assert.equal(calls,mode==='cli_crash'?3:mode==='cli_retry'||repairedModes.includes(mode)?2:1,mode);
-  if(['repair_success','repair_worse'].includes(mode)){
+  if(['repair_success','repair_attachment','repair_worse'].includes(mode)){
    const audit=readFileSync(join(caseHome,'active-results-v1','audit.jsonl'),'utf8').trim().split('\n').map(JSON.parse).map(e=>e.numeric_verification).filter(Boolean).at(-1);
    assert.equal(audit.numericRepair?.attempted,true);
    assert.equal(audit.numericRepair?.before,1);
-   assert.equal(audit.numericRepair?.after,mode==='repair_success'?0:2);
+   assert.equal(audit.numericRepair?.after,mode==='repair_worse'?2:0);
   }
   if(['cli_retry','cli_crash'].includes(mode)){
    const events=readFileSync(join(caseHome,'active-results-v1','audit.jsonl'),'utf8').trim().split('\n').map(JSON.parse);

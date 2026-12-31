@@ -95,7 +95,7 @@ export async function verifyQuantitativeCandidate({ candidate, envelope, source,
       numericExecutionCommands: executionSources.commandCount || 0, numericExecutionFiles: executionSources.fileCount || 0,
       numericDrafts: safeNumericDrafts([{ stage: draftStage, format: 'markdown', status: result.status, reasons: result.errors }]) } };
   Object.defineProperty(verified, 'privateVerification', { value: {
-    checkedCount: result.checked_count, issues: result.unmatched_details,
+    checkedTokens: result.checked_tokens, issues: result.unmatched_details,
   } });
   return verified;
 }

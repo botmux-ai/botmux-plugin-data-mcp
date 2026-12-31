@@ -143,7 +143,7 @@ def mark_unmatched(text, sources, resources=()):
         while resource and (at := text.find(resource, start)) >= 0:
             resource_spans.append((at, at + len(resource)))
             start = at + len(resource)
-    ends, details = [], []
+    ends, details, matched = [], [], []
     def replace(match):
         direction = adjacent_direction(text, match)
         computed = direction is not None or computed_description(text, match)
@@ -162,7 +162,14 @@ def mark_unmatched(text, sources, resources=()):
             value = numeric(match['value'])
             if not computed and value is not None and abs(value) < 100: return match[0]
         sources.checked += 1
-        if sources.matches(match, direction): return match[0]
+        if sources.matches(match, direction):
+            token = unicodedata.normalize('NFKC', match[0].translate(DISPLAY_SIGNS))
+            currency_symbol = (text[before] if before >= 0 and unicodedata.category(text[before]) == 'Sc'
+                               else text[after] if after < len(text) and unicodedata.category(text[after]) == 'Sc'
+                               else '')
+            matched.append((match.end() + len(ends) * len(UNMATCHED_MARK),
+                            (currency_symbol + re.sub(r'[, \t]', '', token))))
+            return match[0]
         ends.append(match.end() + (len(ends) + 1) * len(UNMATCHED_MARK))
         if len(details) < 32:
             left = max((text.rfind(stop, max(0, match.start() - 160), match.start()) for stop in '。！？；\n|'))
@@ -177,4 +184,4 @@ def mark_unmatched(text, sources, resources=()):
         else: kind = 'other'
         sources.unmatched_types[kind] += 1
         return match[0] + UNMATCHED_MARK
-    return NUMBER.sub(replace, text), ends, details
+    return NUMBER.sub(replace, text), ends, details, matched

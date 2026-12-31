@@ -57,10 +57,10 @@ async function scenario(mode,extra={}){
  assert(!JSON.stringify(event.numeric_verification).includes('999'));assert(!JSON.stringify(event).includes('synthetic_metric'));
 }
 async function repairScenario(mode) {
- const initialText='未匹配值 54321.09（未核对）。原结论保留。';
- const candidate='未匹配值 54321.09。原结论保留。';
+ const initialText='已核对 1.25、1.25。未匹配值 54321.09（未核对）。原结论保留。';
+ const candidate='已核对 1.25、1.25。未匹配值 54321.09。原结论保留。';
  const repairContext={candidate, issues:[{number:'54321.09',context:candidate}],
-  files:[], resourceUrls:[], checkedCount:1, evidence:{outputs:[]}};
+  files:[], resourceUrls:[], checkedTokens:{'1.25':2}, evidence:{outputs:[]}};
  const first={markdown:initialText, files:[], audit:{numericStatus:'partial',numericUnmatchedCount:1}};
  Object.defineProperty(first,'privateNumericRepairContext',{value:repairContext});
  const taskId=randomUUID(), deadlineMs=Date.now()+(mode==='skip'?1000:30000);
@@ -77,23 +77,25 @@ async function repairScenario(mode) {
    assert.deepEqual(options.envelope,envelope);
    assert.deepEqual(options.numericRepair.issues,repairContext.issues);
    if(mode==='timeout')throw Error('result_agent_timeout');
-   const repaired={markdown:'原结论保留。',files:[],audit:{numericStatus:'verified',
+   const tokens=mode==='replace_checked'?{'1.25':1,'2.50':2}:mode==='drops_claim'?{}:{'1.25':2,'2.50':1};
+   const replacement='补算稿。';
+   const repaired={markdown:replacement,files:[],audit:{numericStatus:'verified',
     numericUnmatchedCount:0,numericExecutionCommands:1}};
-   Object.defineProperty(repaired,'privateNumericRepairContext',{value:{checkedCount:0}});
+   Object.defineProperty(repaired,'privateNumericRepairContext',{value:{candidate:replacement,checkedTokens:tokens}});
    return repaired;
   }});
  const result=await run({});
- assert.equal(result.markdown,initialText,'a timeout or dropped claim keeps the entire first draft');
+ assert.equal(result.markdown,mode==='keeps_checked'?'补算稿。':initialText);
  assert.equal(calls,mode==='skip'?1:2);
  assert.equal(result.audit.numericRepair.attempted,mode!=='skip');
  assert.equal(result.audit.numericRepair.before,1);
- assert.equal(result.audit.numericRepair.after,mode==='drops_claim'?0:null);
+ assert.equal(result.audit.numericRepair.after,['drops_claim','replace_checked','keeps_checked'].includes(mode)?0:null);
  assert(!JSON.stringify(result.audit).includes('54321.09'));
 }
 
 try{
  for(const mode of modes)await scenario(mode);
  await scenario('request_failed',{effects:true});await scenario('request_timeout',{expire:true});
- for(const mode of ['skip','timeout','drops_claim'])await repairScenario(mode);
+ for(const mode of ['skip','timeout','drops_claim','replace_checked','keeps_checked'])await repairScenario(mode);
  console.log('result-task outcomes: valid/partial/invalid, model request failure/local timeout, total timeout/cancel/auth/generic/verifier failures, unknown effects and expiry; result + persisted audit and bounded processing retries passed');
 }finally{rmSync(root,{recursive:true,force:true});}

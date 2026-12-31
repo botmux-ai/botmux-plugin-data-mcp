@@ -99,6 +99,11 @@ class NumericExecutionCheck(unittest.TestCase):
         self.assertIn('1997-04-03',result['markdown'])
         self.assertIn('第9行',result['markdown'])
 
+    def test_checked_tokens_count_duplicates_and_exclude_unchecked_and_link_numbers(self):
+        result = check('已算 2.14 元，另有 2.14元。错误 98.01元。https://synthetic.invalid/98.01')
+        self.assertEqual(result['checked_tokens'], {'2.14元': 2})
+        self.assertEqual(result['unmatched_count'], 1)
+
     def test_unsigned_magnitude_respects_adjacent_direction_and_explicit_signs(self):
         for source, accepted, marked in [
             ('-280', ['差额 280元。','减少 280元。','差额 −280元。'], ['增加 280元。','差额 +280元。']),

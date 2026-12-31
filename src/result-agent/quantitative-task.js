@@ -12,7 +12,16 @@ const retryableFailures = new Set([
 const RETRY_MIN_REMAINING_MS = 5000;
 const REPAIR_LIMIT_MS = 20000;
 const DELIVERY_RESERVE_MS = 1000;
-const CHART_FENCE = /^[ \t]{0,3}[`~]{3,}(?:vega-lite|vegalite)\b/m;
+const CHART_BLOCK = /^[ \t]{0,3}(`{3,}|~{3,})(?:vega-lite|vegalite)[ \t]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?:\r?\n|$)/gm;
+
+function preservesFirstDraft(first, next) {
+  if (!first.checkedTokens || !next?.checkedTokens) return false;
+  if (!Object.entries(first.checkedTokens).every(([token, count]) => next.checkedTokens[token] >= count)) return false;
+  const charts = text => [...text.matchAll(CHART_BLOCK)].map(match => match[0].trimEnd());
+  if (JSON.stringify(charts(first.candidate)) !== JSON.stringify(charts(next.candidate))) return false;
+  const refs = new Set([...first.resourceUrls, ...first.files.flatMap(({filename}) => [filename, encodeURIComponent(filename)])]);
+  return [...refs].every(ref => first.candidate.split(ref).length === next.candidate.split(ref).length);
+}
 
 async function tryNumericRepair(initial, options, runTask, combineAudit, frozenEnvelope) {
   const draft = initial.privateNumericRepairContext;
@@ -33,15 +42,13 @@ async function tryNumericRepair(initial, options, runTask, combineAudit, frozenE
         ...options, envelope: JSON.parse(frozenEnvelope), taskId: randomUUID(), deferCleanup: false,
         config: { ...options.config, deadlineMs, maxAttempts: 1 },
         executeHostTool: undefined, contextEvidence: undefined, trustedResourceUrls: draft.resourceUrls,
-        numericRepair: { ...draft, preserveBody: draft.files.length > 0 || draft.resourceUrls.length > 0
-          || CHART_FENCE.test(draft.candidate) },
+        numericRepair: draft,
       });
       repairAudit = repaired.audit;
       stats.after = repaired.audit.numericUnmatchedCount ?? null;
       if (Date.now() < deadlineMs && stats.after !== null && stats.after < before
         && (repairAudit.numericExecutionCommands > 0 || repairAudit.numericExecutionFiles > 0)
-        && CHART_FENCE.test(repaired.markdown) === CHART_FENCE.test(draft.candidate)
-        && repaired.privateNumericRepairContext.checkedCount + stats.after >= draft.checkedCount + before) selected = repaired;
+        && preservesFirstDraft(draft, repaired.privateNumericRepairContext)) selected = repaired;
     } catch (error) {
       repairAudit = error.resultAgentAudit || {};
     } finally {
