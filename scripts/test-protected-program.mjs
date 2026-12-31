@@ -1,0 +1,244 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runProtectedProgram } from '../src/mcp/protected-program.js';
+
+const macOnly = { skip: process.platform !== 'darwin' };
+
+function makeFixture(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'program-fixture-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sourceRoot = join(root, 'source');
+  const scratchRoot = join(root, 'scratch');
+  mkdirSync(sourceRoot);
+  mkdirSync(scratchRoot);
+  const put = (name, value) => writeFileSync(join(sourceRoot, name), value);
+  const python = execFileSync('/usr/bin/which', ['python3'], { encoding: 'utf8' }).trim();
+  const run = (options = {}) => runProtectedProgram({
+    sourceRoot, scratchRoot, entry: 'main.py', files: ['main.py'],
+    python, deadlineMs: Date.now() + 6_000, ...options,
+  });
+  return { root, sourceRoot, scratchRoot, python, put, run };
+}
+
+async function waitFor(read) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const result = read();
+    if (result) return result;
+    await delay(20);
+  }
+  assert.fail('fixture condition was not observed');
+}
+
+test('unsupported hosts cannot launch a program', { skip: process.platform === 'darwin' }, async () => {
+  await assert.rejects(runProtectedProgram({}), { message: 'protected_program_runtime_unavailable' });
+});
+
+test('macOS runs a bounded multi-file snapshot with private environment and artifacts', macOnly, async t => {
+  const f = makeFixture(t);
+  const outside = join(f.root, 'other.txt');
+  writeFileSync(outside, 'synthetic outside');
+  mkdirSync(join(f.sourceRoot, 'helpers'));
+  f.put('helpers/calc.py', 'value = 14 * 3\n');
+  const entry = `
+from helpers.calc import value
+from pathlib import Path
+import os
+import sys
+assert os.getenv("DATA_MCP_TEST_PROGRAM_SENTINEL") is None
+for path in sys.argv[1:]:
+    try:
+        Path(path).read_text()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("read outside snapshot")
+try:
+    Path(sys.argv[1]).write_text("unexpected")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("write outside task")
+try:
+    Path(__file__).write_text("unexpected")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("write snapshot")
+output = Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"])
+(output / "report.txt").write_text(str(value))
+print("synthetic", value)
+`;
+  f.put('main.py', entry);
+  const old = process.env.DATA_MCP_TEST_PROGRAM_SENTINEL;
+  process.env.DATA_MCP_TEST_PROGRAM_SENTINEL = 'synthetic private environment';
+  t.after(() => {
+    if (old === undefined) delete process.env.DATA_MCP_TEST_PROGRAM_SENTINEL;
+    else process.env.DATA_MCP_TEST_PROGRAM_SENTINEL = old;
+  });
+  const result = await f.run({
+    files: ['main.py', 'helpers/calc.py'], args: [outside, join(f.sourceRoot, 'main.py')], outputNames: ['report.txt'],
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'synthetic 42\n');
+  assert.equal(result.artifacts[0].name, 'report.txt');
+  assert.equal(result.artifacts[0].bytes.toString(), '42');
+  assert.equal(result.programFiles[0].sha256, createHash('sha256').update(entry).digest('hex'));
+  assert.equal(readFileSync(outside, 'utf8'), 'synthetic outside');
+  assert.deepEqual(readdirSync(f.scratchRoot), []);
+});
+
+test('the input snapshot refuses non-regular and aliased sources', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', 'print("synthetic")\n');
+  symlinkSync(join(f.sourceRoot, 'main.py'), join(f.sourceRoot, 'alias.py'));
+  symlinkSync(f.sourceRoot, join(f.sourceRoot, 'nested'));
+  const invalid = { message: 'protected_program_invalid_input' };
+  await assert.rejects(f.run({ files: ['main.py', 'alias.py'] }), invalid);
+  await assert.rejects(f.run({ files: ['main.py', 'nested/main.py'] }), invalid);
+  await assert.rejects(f.run({ files: ['main.py', '../main.py'] }), invalid);
+  execFileSync('/usr/bin/mkfifo', [join(f.sourceRoot, 'fifo')]);
+  await assert.rejects(f.run({ files: ['main.py', 'fifo'] }), invalid);
+  f.put('too-large.txt', 'synthetic');
+  truncateSync(join(f.sourceRoot, 'too-large.txt'), 32 * 1024 * 1024);
+  await assert.rejects(f.run({ files: ['main.py', 'too-large.txt'] }), invalid);
+  linkSync(join(f.sourceRoot, 'main.py'), join(f.sourceRoot, 'hard.py'));
+  await assert.rejects(f.run(), invalid);
+  assert.deepEqual(readdirSync(f.scratchRoot), []);
+});
+
+test('macOS blocks ambient descriptors, local networking, logging, pasteboard and child creation', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', `
+import ctypes
+import errno
+import os
+import socket
+import sys
+
+try:
+    os.fstat(3)
+except OSError as exc:
+    assert exc.errno == errno.EBADF
+else:
+    raise AssertionError("supervisor descriptor was inherited")
+
+# Query the installed policy. Do not access any of the real system services.
+library = ctypes.CDLL('/usr/lib/libsandbox.1.dylib')
+check = library.sandbox_check
+check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+no_report = ctypes.c_int.in_dll(library, 'SANDBOX_CHECK_NO_REPORT').value
+for service in (b'com.apple.system.logger', b'com.apple.logd', b'com.apple.pasteboard.1'):
+    # sandbox_filter_type value 2 is a global Mach service name.
+    assert check(os.getpid(), b'mach-lookup', 2 | no_report, ctypes.c_char_p(service)) == 1
+
+def must_deny(run):
+    try:
+        run()
+    except OSError as exc:
+        assert exc.errno in (errno.EACCES, errno.EPERM), exc
+    else:
+        raise AssertionError("sandbox operation was allowed")
+
+with socket.socket() as stream:
+    must_deny(lambda: stream.bind(("127.0.0.1", 0)))
+
+with socket.socket(socket.AF_UNIX) as stream:
+    must_deny(lambda: stream.bind("fixture.sock"))
+
+def short_child():
+    child = os.fork()
+    if child == 0:
+        os._exit(0)
+    os.waitpid(child, 0)
+
+must_deny(short_child)
+
+def short_spawn():
+    child = os.posix_spawn(sys.executable, [sys.executable, '-IBSc', 'pass'], {})
+    os.waitpid(child, 0)
+
+must_deny(short_spawn)
+print("isolated")
+`);
+  const result = await f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'isolated\n');
+});
+
+test('cancellation and output bounds retire the process and discard its directory', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', 'import time; time.sleep(10)\n');
+  await assert.rejects(f.run({ deadlineMs: Date.now() + 500 }), { message: 'protected_program_timeout' });
+  const controller = new AbortController();
+  const abort = setTimeout(() => controller.abort(), 100);
+  t.after(() => clearTimeout(abort));
+  await assert.rejects(f.run({ signal: controller.signal }), { message: 'protected_program_cancelled' });
+  await assert.rejects(f.run({ memoryKiB: 1024 }), { message: 'protected_program_memory_limit' });
+  f.put('main.py', 'print("s" * (256 * 1024))\n');
+  await assert.rejects(f.run(), { message: 'protected_program_diagnostic_limit' });
+  assert.deepEqual(readdirSync(f.scratchRoot), []);
+});
+
+test('the operating system terminates work when its CPU budget is exhausted', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', 'while True:\n    pass\n');
+  const result = await f.run({ cpuSeconds: 1 });
+  assert.ok(result.status < 0, result.stderr);
+  assert.deepEqual(readdirSync(f.scratchRoot), []);
+});
+
+test('only declared regular outputs are collected', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', `
+from pathlib import Path
+import os
+output = Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"])
+(output / "real.txt").write_text("synthetic")
+(output / "alias.txt").symlink_to("real.txt")
+Path('closed').mkdir(mode=0)
+`);
+  await assert.rejects(f.run({ outputNames: ['alias.txt'] }), { message: 'protected_program_invalid_output' });
+  const result = await f.run({ outputNames: ['real.txt', 'optional.txt'] });
+  assert.deepEqual(result.artifacts.map(file => file.name), ['real.txt']);
+  assert.deepEqual(readdirSync(f.scratchRoot), []);
+});
+
+test('the supervisor retires the sandbox when the plugin process disappears', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', `
+import os
+from pathlib import Path
+import time
+Path(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'pid.txt').write_text(str(os.getpid()))
+time.sleep(10)
+`);
+  const module = new URL('../src/mcp/protected-program.js', import.meta.url).href;
+  const input = JSON.stringify({
+    sourceRoot: f.sourceRoot, scratchRoot: f.scratchRoot, python: f.python,
+    files: ['main.py'], entry: 'main.py',
+  });
+  const parent = spawn(process.execPath, ['--input-type=module', '-e',
+    `import { runProtectedProgram } from ${JSON.stringify(module)};
+    await runProtectedProgram({ ...${input}, deadlineMs: Date.now() + 8_000 });`], { stdio: 'ignore', detached: true });
+  const closed = once(parent, 'close');
+  t.after(() => parent.kill('SIGKILL'));
+  const pid = await waitFor(() => {
+    const [task] = readdirSync(f.scratchRoot);
+    if (!task) return;
+    try { return Number(readFileSync(join(f.scratchRoot, task, 'output', 'pid.txt'), 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  });
+  assert.doesNotThrow(() => process.kill(pid, 0));
+  process.kill(-parent.pid, 'SIGKILL');
+  await closed;
+  await waitFor(() => readdirSync(f.scratchRoot).length === 0);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
