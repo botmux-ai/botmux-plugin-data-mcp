@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import sys
-from collections import Counter
 from light_numbers import CHART, UNMATCHED_MARK, NumericSources, mark_unmatched
 
 POLICY = 'numeric-source-v3'
@@ -49,6 +48,26 @@ def source_table(envelope):
     return '分析未能完成；以下仅展示本次查询已返回的数据。\n\n' + '\n'.join(lines)
 
 
+def correction_values(raw):
+    if type(raw) is not str or len(raw.encode('utf-8')) > 8192:
+        return {}
+
+    def read_object(items):
+        if len(items) > 32 or len({key for key, _ in items}) != len(items):
+            raise ValueError('invalid_correction')
+        return dict(items)
+
+    try:
+        values = json.loads(raw, object_pairs_hook=read_object)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(values, dict): return {}
+    return {key: value for key, value in values.items()
+            if re.fullmatch(r'(?:[1-9]|[12][0-9]|3[0-2])', key)
+            and isinstance(value, str) and len(value) <= 128
+            and re.fullmatch(r'[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?', value)}
+
+
 def verify(request):
     envelope, text = request['envelope'], request['candidate']
     if not isinstance(text, str):
@@ -58,11 +77,18 @@ def verify(request):
     source_count = len(sources.values)
     for output in request.get('execution_outputs', []):
         sources.add_output(output)
+    repair = None
+    repair_outputs = request.get('repair_outputs', [])
+    if repair_outputs:
+        extra = NumericSources([])
+        for output in repair_outputs:
+            extra.add_output(output)
+        repair = (extra, correction_values(request.get('corrections')))
     fallback = not text.strip()
     if fallback:
         text = source_table(envelope)
     has_chart = CHART.search(text) is not None
-    text, marker_ends, details, matched = mark_unmatched(text, sources, request.get('resource_urls', []))
+    text, marker_ends, details = mark_unmatched(text, sources, request.get('resource_urls', []), repair)
     unmatched = len(marker_ends)
     errors = [{'kind': 'narrative', 'code': 'unbound_quantitative_text'}] if unmatched else []
     if fallback: errors.append({'kind': 'candidate', 'code': 'no_deliverable_content'})
@@ -89,12 +115,15 @@ def verify(request):
     if input_cut and output_cut:
         final_body, _ = truncate(text, 50000 - len(footer(unmatched)))
     visible = sum(end <= len(final_body) for end in marker_ends)
-    checked_tokens = Counter(token for end, token in matched if end <= len(final_body))
+    details = [detail for detail, end in zip(details, marker_ends) if end <= len(final_body)] if not repair else []
     text = final_body + (TRUNCATED if input_cut or output_cut else '') + footer(visible)
-    kinds = (['source'] if source_count else []) + (['execution'] if request.get('execution_outputs') else [])
+    kinds = (['source'] if source_count else []) + (['execution'] if request.get('execution_outputs') or repair else [])
+    if repair:
+        sources.values.update(repair[0].values)
     digest = hashlib.sha256('\n'.join(str(v) for v in sorted(sources.values)).encode()).hexdigest()
     return {'policy': POLICY, 'status': 'partial' if errors or incomplete_source else 'verified' if sources.checked else 'not_applicable',
-            'markdown': text, 'checked_count': sources.checked - unmatched, 'unmatched_count': unmatched, 'unmatched_types': sources.unmatched_types, 'unmatched_details': details, 'checked_tokens': dict(checked_tokens), 'errors': errors,
+            'markdown': text, 'checked_count': sources.checked - unmatched, 'unmatched_count': unmatched, 'unmatched_types': sources.unmatched_types, 'unmatched_details': details, 'errors': errors,
+            'repair_truncated': bool(repair and output_cut),
             'source_audit': {'kinds': kinds, 'count': len(sources.values), 'hash': digest}}
 
 

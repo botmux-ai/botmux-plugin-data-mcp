@@ -49,12 +49,13 @@ export function assertQuantitativeSeal(authored) {
   }
 }
 
-export async function verifyQuantitativeCandidate({ candidate, envelope, source, files, python = 'python3', deadlineMs, signal, trustedResourceUrls = [], draftStage = 'initial', executionSources = {} }) {
+export async function verifyQuantitativeCandidate({ candidate, envelope, source, files, python = 'python3', deadlineMs, signal, trustedResourceUrls = [], draftStage = 'initial', executionSources = {}, repairOutputs, corrections }) {
   if (Date.now() >= deadlineMs || signal?.aborted) throw new Error('result_agent_timeout');
   const snapshots = files.map(file => artifactSnapshot(file.path));
   const request = JSON.stringify({ envelope, candidate,
     raster_chart: files.some(file => file.type === 'chart'),
     execution_outputs: executionSources.outputs || [], execution_incomplete: executionSources.incomplete === true,
+    ...(repairOutputs?.length ? { repair_outputs: repairOutputs, corrections } : {}),
     resource_urls: [...trustedResourceUrls, ...files.flatMap(file => [file.filename, encodeURIComponent(file.filename)])] });
   const result = await new Promise((resolve, reject) => {
     const child = spawn(python, ['-E', '-s', '-B', checker], { cwd: dirname(checker),
@@ -95,7 +96,7 @@ export async function verifyQuantitativeCandidate({ candidate, envelope, source,
       numericExecutionCommands: executionSources.commandCount || 0, numericExecutionFiles: executionSources.fileCount || 0,
       numericDrafts: safeNumericDrafts([{ stage: draftStage, format: 'markdown', status: result.status, reasons: result.errors }]) } };
   Object.defineProperty(verified, 'privateVerification', { value: {
-    checkedTokens: result.checked_tokens, issues: result.unmatched_details,
+    issues: result.unmatched_details, repairTruncated: result.repair_truncated === true,
   } });
   return verified;
 }

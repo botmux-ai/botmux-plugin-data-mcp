@@ -75,14 +75,19 @@ const server=createServer(async(req,res)=>{
   throw error;
  }
  calls++;
- const repairing=request.prompt.includes('one private numerical repair');
- if(repairing && ['repair_success','repair_attachment'].includes(mode)){
-  const executionScript=calculation+'pending=json.loads(Path("repair.json").read_text())\nassert pending["issues"][0]["number"]=="0.53"\nassert "合计 0.53" in pending["issues"][0]["context"]\nassert "结论保留" in pending["candidate"]\nprint(total)';
-  res.end(JSON.stringify({replyFile:'合计 5.30。结论保留。',executionScript,fileContents:{document:'SYNTHETIC_REPAIR_FILE'}}));return;
- }
- if(repairing && mode==='repair_worse'){
-  res.end(JSON.stringify({replyFile:'合计 87654.32。占比 65.43%。结论保留。',executionScript:calculation}));
-  return;
+ const repairing=request.prompt.includes('Recompute only the numbered values');
+ if(repairing){
+  assert(request.prompt.length < 900);
+  assert(!request.prompt.includes('reply.md'));
+  if (['repair_success','repair_attachment'].includes(mode)){
+   const executionScript=calculation+'pending=json.loads(Path("repair.json").read_text())\nassert set(pending)=={"issues"}\nassert pending["issues"][0]["number"]=="0.53"\nassert "合计 0.53" in pending["issues"][0]["context"]\nPath("corrections.json").write_text(json.dumps({str(pending["issues"][0]["id"]):str(total)}))\nPath("outputs/synthetic.txt").write_text("SYNTHETIC_REPAIR_FILE")\nprint(total)';
+   res.end(JSON.stringify({replyFile:'这段补算正文必须忽略。',executionScript}));return;
+  }
+  if(mode==='repair_worse'){
+   const executionScript=calculation+'Path("corrections.json").write_text(json.dumps({"1":str(-total)}))\nprint(-total)';
+   res.end(JSON.stringify({replyFile:'这段补算正文也必须忽略。',executionScript}));return;
+  }
+  res.end(JSON.stringify({markdown:'Nothing to recompute for this fixture.'}));return;
  }
  assert(request.prompt.includes('generate the final user-facing Markdown as reply.md'));
  assert(request.prompt.includes("Compute a percentage as a ratio and convert it to percent exactly once at output (either multiply by 100 or use a percent format such as {:.2%}, never both)."),"actual CLI task must carry single percentage conversion guidance with verification on or off");
@@ -129,7 +134,7 @@ const replies=[];
 async function run(name='deliver_query_result_for_user',gate=true,pluginHome=home,actor=caller,session='numeric-session'){
  currentGate=gate;
  const child=spawn(process.execPath,[join(plugin,'dist/mcp/server.js')],{cwd:plugin,env:fake.env({BOTMUX_PLUGIN_HOME:pluginHome,BOTMUX_SESSION_ID:session,DATA_MCP_ENV_FILE:envfile,
- DATA_MCP_SERVICE_SOCKET_PATH:'disabled',DATA_MCP_RUN_QUERY_ENDPOINT:`http://127.0.0.1:${port}/query`,DATA_MCP_RESULT_DELIVERY_READ_POLICY:'receipt-only',DATA_MCP_NUMERIC_VERIFICATION_TEST_APP_ID:gate?'cli_synthetic':''}),stdio:['pipe','pipe','pipe']});
+ DATA_MCP_SERVICE_SOCKET_PATH:'disabled',DATA_MCP_RUN_QUERY_ENDPOINT:`http://127.0.0.1:${port}/query`,DATA_MCP_RESULT_DELIVERY_READ_POLICY:'receipt-only',DATA_MCP_NUMERIC_VERIFICATION_TEST_APP_ID:gate?'cli_synthetic':'',DATA_MCP_NUMERIC_REPAIR_BUDGET_MS: gate?'10000':''}),stdio:['pipe','pipe','pipe']});
  let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
  const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',code=>{try{assert.equal(code,0);assert(!err.includes(sentinel));resolve(out.trim().split('\n').map(JSON.parse));}catch(e){reject(e);}})});
  child.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{query_plan_id:'qplan_synthetic',sql:'SELECT fixture',question:'查看合成结果',requested_outputs:mode==='repair_attachment'?['analysis','document']:['analysis']},_meta:{botmuxTrustedCaller:actor}}})+'\n');
@@ -200,7 +205,7 @@ try{
    const audit=readFileSync(join(caseHome,'active-results-v1','audit.jsonl'),'utf8').trim().split('\n').map(JSON.parse).map(e=>e.numeric_verification).filter(Boolean).at(-1);
    assert.equal(audit.numericRepair?.attempted,true);
    assert.equal(audit.numericRepair?.before,1);
-   assert.equal(audit.numericRepair?.after,mode==='repair_worse'?2:0);
+   assert.equal(audit.numericRepair?.after,mode==='repair_worse'?1:0);
   }
   if(['cli_retry','cli_crash'].includes(mode)){
    const events=readFileSync(join(caseHome,'active-results-v1','audit.jsonl'),'utf8').trim().split('\n').map(JSON.parse);

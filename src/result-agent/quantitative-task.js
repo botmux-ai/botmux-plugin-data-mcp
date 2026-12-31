@@ -10,17 +10,11 @@ const retryableFailures = new Set([
 ]);
 // Leave time for CLI startup and a useful attempt inside the original deadline.
 const RETRY_MIN_REMAINING_MS = 5000;
-const REPAIR_LIMIT_MS = 20000;
 const DELIVERY_RESERVE_MS = 1000;
-const CHART_BLOCK = /^[ \t]{0,3}(`{3,}|~{3,})(?:vega-lite|vegalite)[ \t]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?:\r?\n|$)/gm;
 
-function preservesFirstDraft(first, next) {
-  if (!first.checkedTokens || !next?.checkedTokens) return false;
-  if (!Object.entries(first.checkedTokens).every(([token, count]) => next.checkedTokens[token] >= count)) return false;
-  const charts = text => [...text.matchAll(CHART_BLOCK)].map(match => match[0].trimEnd());
-  if (JSON.stringify(charts(first.candidate)) !== JSON.stringify(charts(next.candidate))) return false;
-  const refs = new Set([...first.resourceUrls, ...first.files.flatMap(({filename}) => [filename, encodeURIComponent(filename)])]);
-  return [...refs].every(ref => first.candidate.split(ref).length === next.candidate.split(ref).length);
+function measuredRepairBudget(runtimeConfig) {
+  const configured = Number(runtimeConfig?.value('DATA_MCP_NUMERIC_REPAIR_BUDGET_MS'));
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : 0;
 }
 
 async function tryNumericRepair(initial, options, runTask, combineAudit, frozenEnvelope) {
@@ -33,9 +27,10 @@ async function tryNumericRepair(initial, options, runTask, combineAudit, frozenE
     return initial;
   }
   const start = Date.now();
-  const deadlineMs = Math.min(options.config.deadlineMs - DELIVERY_RESERVE_MS, start + REPAIR_LIMIT_MS);
+  const budget = measuredRepairBudget(options.runtimeConfig);
+  const deadlineMs = start + budget;
   let selected = initial, repairAudit = {};
-  if (deadlineMs - start >= RETRY_MIN_REMAINING_MS) {
+  if (draft.issues.length && budget > 0 && deadlineMs <= options.config.deadlineMs - DELIVERY_RESERVE_MS) {
     stats.attempted = true;
     try {
       const repaired = await runTask({
@@ -47,8 +42,7 @@ async function tryNumericRepair(initial, options, runTask, combineAudit, frozenE
       repairAudit = repaired.audit;
       stats.after = repaired.audit.numericUnmatchedCount ?? null;
       if (Date.now() < deadlineMs && stats.after !== null && stats.after < before
-        && (repairAudit.numericExecutionCommands > 0 || repairAudit.numericExecutionFiles > 0)
-        && preservesFirstDraft(draft, repaired.privateNumericRepairContext)) selected = repaired;
+        && repairAudit.numericExecutionCommands > 0) selected = repaired;
     } catch (error) {
       repairAudit = error.resultAgentAudit || {};
     } finally {

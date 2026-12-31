@@ -99,9 +99,9 @@ class NumericExecutionCheck(unittest.TestCase):
         self.assertIn('1997-04-03',result['markdown'])
         self.assertIn('第9行',result['markdown'])
 
-    def test_checked_tokens_count_duplicates_and_exclude_unchecked_and_link_numbers(self):
+    def test_checked_count_includes_duplicates_and_excludes_links(self):
         result = check('已算 2.14 元，另有 2.14元。错误 98.01元。https://synthetic.invalid/98.01')
-        self.assertEqual(result['checked_tokens'], {'2.14元': 2})
+        self.assertEqual(result['checked_count'], 2)
         self.assertEqual(result['unmatched_count'], 1)
 
     def test_unsigned_magnitude_respects_adjacent_direction_and_explicit_signs(self):
@@ -116,6 +116,37 @@ class NumericExecutionCheck(unittest.TestCase):
                 self.assertIn('元（未核对）', result['markdown'])
                 self.assertEqual(result['unmatched_count'], 1)
         self.assertEqual(check('降低 40.0%。', ['-40.00%'])['unmatched_count'], 0)
+
+    def test_execution_decrease_without_a_minus_sign(self):
+        count = 17 * 11
+        percent = Decimal(7) / 2
+        output = [f'减少 {count} 笔，下降 {percent}%']
+        body = f'减少 {count} 笔，下降 {percent}%'
+        self.assertEqual(check(body, output)['markdown'], body)
+        for opposite in [output, [f'delta=-{count}', f'-{percent}%']]:
+            self.assertEqual(check(f'增加 {count} 笔，上升 {percent}%', opposite)['unmatched_count'], 2)
+        self.assertEqual(check(f'减少 {count} 笔。', [f'并未减少 {count} 笔'])['unmatched_count'], 1)
+
+    def test_percentage_point_accepts_ratio_or_magnitude_without_accepting_inverse_scale(self):
+        points = Decimal(11) / 100
+        for unit in [' 个百分点', '百分点', ' pp', 'PP']:
+            body = f'上升 {points}{unit}。'
+            for observed in [str(points), str(points / 100), f'{points}%']:
+                self.assertEqual(check(body, [observed])['markdown'], body)
+            self.assertEqual(check(body, [str(points * 100)])['unmatched_count'], 1)
+            self.assertEqual(check(body, [str(-points / 100)])['unmatched_count'], 1)
+            self.assertEqual(check(f'占比 {points}%。', [str(points)])['unmatched_count'], 1)
+
+    def test_repair_keeps_unsigned_direction_and_explicit_sign(self):
+        first, adjusted = 17 * 13, 19 * 13
+        body = f'减少 {first} 笔，另有 {first} 笔待确认。'
+        proposed = json.dumps({'1': str(adjusted), '2': str(adjusted)})
+        correct = check(body, repair_outputs=[f'减少 {adjusted} 笔'], corrections=proposed)
+        self.assertIn(f'减少 {adjusted} 笔，另有 {adjusted} 笔', correct['markdown'])
+        opposite = check(body, repair_outputs=[f'增加 {adjusted} 笔'], corrections=proposed)
+        self.assertIn(f'减少 {first}（未核对） 笔', opposite['markdown'])
+        signed = check(f'差额 -{first} 笔。', repair_outputs=[str(adjusted)], corrections=proposed)
+        self.assertIn(f'-{first}（未核对）', signed['markdown'])
 
     def test_number_marking_never_rewrites_urls_or_attachment_names(self):
         link = '[参考 87654.32](https://synthetic.invalid/report/76543.21?count=12345)'

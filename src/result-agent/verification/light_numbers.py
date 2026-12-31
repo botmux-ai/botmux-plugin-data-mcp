@@ -11,7 +11,7 @@ from decimal import Decimal, localcontext
 
 NUMBER = re.compile(
     r'(?<![A-Za-z0-9_.])(?P<value>[+−﹣－＋-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)'
-    r'(?P<suffix>[ \t]*(?:[KM万亿](?:元)?|[%％]|元))?(?![A-Za-z0-9_.])')
+    r'(?P<suffix>[ \t]*(?:个?百分点|[Pp][Pp]|[KM万亿](?:元)?|[%％]|元))?(?![A-Za-z0-9_.])')
 DISPLAY_SIGNS = str.maketrans('−﹣－＋', '---+')
 CHANGE_DIRECTION = re.compile(
     r'(?P<negation>(?:并未|没有|未|不)(?:再|曾|有)?)?(?P<verb>减少|下降|降低|下滑|增加|上升|提高|增长|上涨|提升)'
@@ -25,6 +25,8 @@ DATE_OR_REFERENCE = re.compile(
     r'|第[0-9]+[行列项]|^[ \t]*[0-9]+[.)、](?=[ \t])', re.M)
 SCALES = {'K': Decimal(1000), 'M': Decimal(1000000), '万': Decimal(10000), '亿': Decimal(100000000)}
 UNMATCHED_MARK = '（未核对）'
+PERCENT = {'%', '％'}
+PERCENTAGE_POINT = {'百分点', '个百分点', 'pp'}
 LINK = re.compile(r'!?\[[^\]\n]*\]\([^\n]*?\)|(?:https?://|hxxps?://|mailto:)[^\s<>\x22\x60\\\])}]+', re.I)
 CHART = re.compile(r'^[ \t]{0,3}(?P<fence>`{3,}|~{3,})(?:vega-lite|vegalite)[ \t]*\r?\n'
                    r'[\s\S]*?^[ \t]{0,3}(?P=fence)[`~]*[ \t]*(?:\r?\n|$)', re.M)
@@ -65,11 +67,13 @@ class NumericSources:
             self.add_match(match)
         self.ordered = None
 
-    def add_match(self, match):
+    def add_match(self, match, direction=None):
         n = numeric(match['value'].replace(',', ''))
         if n is None: return
         suffix = (match['suffix'] or '').strip()
-        scale = Decimal('0.01') if suffix in ('%', '％') else SCALES.get(suffix.removesuffix('元'), Decimal(1))
+        if direction == -1 and n > 0 and match['value'][0].isdigit():
+            n = n.copy_negate()
+        scale = displayed_scales(suffix)[0]
         with localcontext() as ctx:
             ctx.prec = max(80, len(n.as_tuple().digits) + 32)
             self.values.add(n * scale)
@@ -77,33 +81,45 @@ class NumericSources:
 
     def add_output(self, text):
         if isinstance(text, str):
-            for match in NUMBER.finditer(text): self.add_match(match)
+            for match in NUMBER.finditer(text):
+                direction = adjacent_direction(text, match)
+                if direction != 0:
+                    self.add_match(match, direction)
 
-    def matches(self, match, direction):
-        text = match['value'].replace(',', '').translate(DISPLAY_SIGNS)
+    def matches(self, match, direction, replacement=None):
+        token = match['value'] if replacement is None else replacement
+        text = token.replace(',', '').translate(DISPLAY_SIGNS)
         n = numeric(text)
         if n is None: return False
         places = len(text.partition('.')[2])
         suffix = (match['suffix'] or '').strip()
-        scale = Decimal('0.01') if suffix in ('%', '％') else SCALES.get(suffix.removesuffix('元'), Decimal(1))
         if self.ordered is None: self.ordered = sorted(self.values)
         targets = (n,)
-        if match['value'][0].isdigit() and n > 0:
+        if token[0].isdigit() and n > 0:
             if direction == -1:
                 targets = (n.copy_negate(),)
             elif direction is None:
                 targets = (n, n.copy_negate())
         for target in targets:
-            with localcontext() as ctx:
-                ctx.prec = max(80, len(target.as_tuple().digits) + 32)
-                center = target * scale
-            at = bisect_left(self.ordered, center)
-            # Rounding is monotonic: only the nearest values on either side of
-            # the displayed center can round to it.
-            if any(rounded(value, places, scale) == target
-                   for value in self.ordered[max(0, at-1):at+1]):
-                return True
+            for scale in displayed_scales(suffix):
+                with localcontext() as ctx:
+                    ctx.prec = max(80, len(target.as_tuple().digits) + 32)
+                    center = target * scale
+                at = bisect_left(self.ordered, center)
+                # Rounding is monotonic. Only the nearest values around the
+                # displayed center can round to this displayed value.
+                if any(rounded(value, places, scale) == target
+                       for value in self.ordered[max(0, at-1):at+1]):
+                    return True
         return False
+
+
+def displayed_scales(suffix):
+    if suffix in PERCENT:
+        return (Decimal('0.01'),)
+    if suffix.lower() in PERCENTAGE_POINT:
+        return (Decimal('0.01'), Decimal(1))
+    return (SCALES.get(suffix.removesuffix('元'), Decimal(1)),)
 
 
 def adjacent_direction(text, match):
@@ -132,7 +148,7 @@ def computed_description(text, match):
                 or re.search(r'(?:最高|最低|最大|最小|超过|高于|低于|多于|少于|领先|落后|反超|[\u4e00-\u9fff]{1,12}数)(?:值|为|是|达到|约|了|：|:|[ \t]){0,8}$', before))
 
 
-def mark_unmatched(text, sources, resources=()):
+def mark_unmatched(text, sources, resources=(), repair=None):
     """Mark only the unmatched token and keep an internal, bounded repair list."""
     # Dates and protocol references are metadata. Resource strings have already
     # passed the caller's URL allowlist and must not be rewritten bytewise.
@@ -143,8 +159,12 @@ def mark_unmatched(text, sources, resources=()):
         while resource and (at := text.find(resource, start)) >= 0:
             resource_spans.append((at, at + len(resource)))
             start = at + len(resource)
-    ends, details, matched = [], [], []
+    ends, details = [], []
+    issue_index = 0
+    length_change = 0
+
     def replace(match):
+        nonlocal issue_index, length_change
         direction = adjacent_direction(text, match)
         computed = direction is not None or computed_description(text, match)
         if any(match.start() < end and match.end() > start for start, end in resource_spans): return match[0]
@@ -162,26 +182,41 @@ def mark_unmatched(text, sources, resources=()):
             value = numeric(match['value'])
             if not computed and value is not None and abs(value) < 100: return match[0]
         sources.checked += 1
-        if sources.matches(match, direction):
-            token = unicodedata.normalize('NFKC', match[0].translate(DISPLAY_SIGNS))
-            currency_symbol = (text[before] if before >= 0 and unicodedata.category(text[before]) == 'Sc'
-                               else text[after] if after < len(text) and unicodedata.category(text[after]) == 'Sc'
-                               else '')
-            matched.append((match.end() + len(ends) * len(UNMATCHED_MARK),
-                            (currency_symbol + re.sub(r'[, \t]', '', token))))
-            return match[0]
-        ends.append(match.end() + (len(ends) + 1) * len(UNMATCHED_MARK))
-        if len(details) < 32:
+        displayed = match[0]
+        verified = sources.matches(match, direction)
+        if not verified:
+            issue_index += 1
+            if repair and issue_index <= 32:
+                extra, proposed = repair
+                verified = extra.matches(match, direction)
+                if not verified and (new := proposed.get(str(issue_index))):
+                    old = match['value'].translate(DISPLAY_SIGNS)
+                    n, m = numeric(old.replace(',', '')), numeric(new.replace(',', ''))
+                    old_sign = old[0] if old[0] in '+-' else ''
+                    new_sign = new[0] if new[0] in '+-' else ''
+                    # Preserve the signed or unsigned form, and never cross zero.
+                    if (n is not None and m is not None
+                            and (n.compare(0) == m.compare(0))
+                            and old_sign == new_sign
+                            and extra.matches(match, direction, new)):
+                        displayed = new + (match['suffix'] or '')
+                        length_change += len(new) - len(match['value'])
+                        verified = True
+        if verified:
+            return displayed
+        length_change += len(UNMATCHED_MARK)
+        ends.append(match.end() + length_change)
+        if issue_index <= 32:
             left = max((text.rfind(stop, max(0, match.start() - 160), match.start()) for stop in '。！？；\n|'))
             right = min((at for stop in '。！？；\n|' if (at := text.find(stop, match.end(), match.end() + 160)) >= 0),
                         default=match.end() + 160)
             snippet_start = max(left + 1, match.start() - 160)
-            details.append({'number': match[0][:128], 'context': text[snippet_start:min(right, snippet_start + 384)]})
+            details.append({'id': issue_index, 'number': match[0][:128], 'context': text[snippet_start:min(right, snippet_start + 384)]})
         suffix = (match['suffix'] or '').strip()
-        if suffix in ('%', '％'): kind = 'percentage'
+        if suffix in PERCENT or suffix.lower() in PERCENTAGE_POINT: kind = 'percentage'
         elif currency or suffix.endswith('元') or (suffix in ('万', '亿') and not re.match(r'[ \t]*[笔单人户]', text[match.end():])): kind = 'amount'
         elif re.match(r'[ \t]*(?:笔|单)(?![A-Za-z])', text[match.end():]): kind = 'count'
         else: kind = 'other'
         sources.unmatched_types[kind] += 1
         return match[0] + UNMATCHED_MARK
-    return NUMBER.sub(replace, text), ends, details, matched
+    return NUMBER.sub(replace, text), ends, details

@@ -1,3 +1,5 @@
+import { RESULT_WORKER_TIMEOUT_MS } from './execution-budget.js';
+
 // Enums, counts and digests only: source text, model labels and error bodies never enter audit.
 const statuses = new Set(['verified', 'partial', 'failed', 'not_applicable']);
 const kinds = new Set(['candidate', 'narrative', 'model']);
@@ -36,7 +38,7 @@ export function safeNumericDrafts(value) {
 function numericRepairAudit(value) {
   const validCount = count => Number.isSafeInteger(count) && count >= 0 && count <= 50000;
   if (typeof value?.attempted !== 'boolean' || !validCount(value.before)
-    || !(value.after === null || validCount(value.after)) || !validCount(value.durationMs)) return undefined;
+    || !(value.after === null || validCount(value.after)) || !Number.isSafeInteger(value.durationMs) || value.durationMs < 0 || value.durationMs > RESULT_WORKER_TIMEOUT_MS) return undefined;
   return { attempted: value.attempted, before: value.before, after: value.after, durationMs: value.durationMs };
 }
 
