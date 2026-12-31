@@ -27,7 +27,7 @@ async function scenario(mode,extra={}){
   checkTime:()=>{if(extra.expire)throw new Error('result_agent_timeout');},combineAudit:combine,
   recoverTask:async options=>{recoveries++;return runNativeQuantitativeFallback(options);},
   runTask:async options=>{
-   calls++;assert.equal(options.numericRepair,undefined,'no numeric rewrite protocol');
+   calls++;
    const code={request_failed:'result_agent_model_request_failed',request_timeout:'result_agent_model_request_timeout',overall_timeout:'result_agent_timeout',cancelled:'result_agent_cli_stopped',auth:'result_agent_http_403',generic:'result_agent_claude_inference_failed',verifier_failed:'result_agent_numeric_verifier_failed'}[mode];
    if(code)throw Object.assign(new Error(code),{resultAgentAudit:extra.effects?{hostToolEffectsPossible:true}:{}});
    const candidate=mode==='invalid'?'':mode==='bad'?'安全的摘要。错误数字999.99。合计 3.75。':'合计 3.75。';
@@ -47,7 +47,7 @@ async function scenario(mode,extra={}){
  const delivered=['pass','bad','invalid'].includes(mode)||recoverable;
  assert.equal(!!result,delivered);
  assert.equal(recoveries,recoverable?1:0);
- if(delivered){assertQuantitativeSeal(result);assert(!result.markdown.includes('999'));
+ if(delivered){assertQuantitativeSeal(result);if(mode==='bad')assert(result.markdown.includes('999.99（未核对）'));
   if(mode==='pass'){assert.equal(result.audit.numericStatus,'verified');assert(result.markdown.includes('3.75'));}
   else if(mode==='bad'){assert(result.markdown.includes('安全的摘要'));assert(result.markdown.includes('3.75'));assert.equal(result.audit.numericStatus,'partial');}
   else {assert(result.markdown.includes('分析未能完成'));assert(result.markdown.includes('0009'));assert(result.markdown.includes('1.25'));}
@@ -56,6 +56,7 @@ async function scenario(mode,extra={}){
  if(mode==='invalid')assert(event.numeric_verification.numericDrafts[0].reasons.some(r=>r.code==='no_deliverable_content'));
  assert(!JSON.stringify(event.numeric_verification).includes('999'));assert(!JSON.stringify(event).includes('synthetic_metric'));
 }
+
 try{
  for(const mode of modes)await scenario(mode);
  await scenario('request_failed',{effects:true});await scenario('request_timeout',{expire:true});

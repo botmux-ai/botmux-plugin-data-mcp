@@ -20,11 +20,11 @@ const chartCases = [
   {name:'styles',spec:{path:null,skipped:[],warnings:[],spec:styled},expectedSpec:cleanStyled,styleAudit:{width:1,'data.name':1,'encoding.axis':1,'encoding.xOffset':1,'result.spec':1}},
   { name: 'compact', spec: spec('') },
   { name: 'oversize', spec: spec('z'.repeat(100)), reason: '数据点过多' },
-  { name: 'omission', spec: spec(''), omitted: true },
+  { name: 'annotation', spec: spec(''), annotated: true },
 ].map(item => ({ ...item, markdown: '合计 42.25。合成结论保留。\n\n'
-  + (item.omitted ? '错值 ' + ((97 * 101 + 13) / 100).toFixed(2) + ' 元。\n\n### 合成趋势\n\n' : '')
+  + (item.annotated ? '错值 ' + ((97 * 101 + 13) / 100).toFixed(2) + ' 元。\n\n### 合成趋势\n\n' : '')
   + '```vega-lite\n' + JSON.stringify(item.spec, null, 4) + '\n```'
-  + (item.omitted ? '\n\n错值 ' + ((97 * 101 + 13) / 100).toFixed(2) + ' 元。图后说明。' : '') }));
+  + (item.annotated ? '\n\n错值 ' + ((97 * 101 + 13) / 100).toFixed(2) + ' 元。图后说明。' : '') }));
 const cli = join(root, 'synthetic-cli');
 writeFileSync(cli, `#!/usr/bin/env node
 const readline = require('node:readline');
@@ -105,13 +105,14 @@ try {
       assert.deepEqual(JSON.parse(body), item.expectedSpec||item.spec); if(item.styleAudit)assert.deepEqual(result.audit.chartStyleRemovals,item.styleAudit); assert(Buffer.byteLength(result.markdown) <= 20_000);
     }
     if (numericVerification) { assert(result.quantitativeSeal); assertQuantitativeSeal(result); }
-    if (item.omitted && numericVerification) {
-      assert(!result.markdown.includes(((97 * 101 + 13) / 100).toFixed(2)));
+    if (item.annotated && numericVerification) {
+      const annotated = '错值 ' + ((97 * 101 + 13) / 100).toFixed(2) + ' 元（未核对）。';
+      assert(result.markdown.includes(annotated));
       const prepared = prepareCardText(result.markdown);
       assert(prepared.text.includes('### 合成趋势\n\n```vega-lite\n'),
-        'numeric omission followed by card preparation must keep the chart opening fence on its own line');
-      assert(prepared.text.includes('\n```\n\n图后说明。'),
-        'numeric omission followed by card preparation must keep prose separate from the closing fence');
+        'numeric annotation followed by card preparation must keep the chart opening fence on its own line');
+      assert(prepared.text.includes('\n```\n\n' + annotated + '图后说明。'),
+        'numeric annotation followed by card preparation must keep prose separate from the closing fence');
       const body = prepared.text.match(/^```vega-lite\n([\s\S]*?)\n```$/mu)?.[1];
       assert(body, 'card preparation must retain a complete chart fence after numeric checking');
       assert.deepEqual(JSON.parse(body), item.spec);

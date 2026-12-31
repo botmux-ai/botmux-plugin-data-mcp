@@ -6,7 +6,7 @@ const fileEvidenceSkipReasons = new Set(['failed_command', 'unfinished_command',
 export function safeFileEvidenceSkipReasons(value) {
   return Array.isArray(value) ? [...new Set(value.filter(code => fileEvidenceSkipReasons.has(code)))].sort().slice(0, fileEvidenceSkipReasons.size) : [];
 }
-export function safeNumericOmittedTypes(value) {
+export function safeNumericUnmatchedTypes(value) {
   return Object.fromEntries(['amount', 'percentage', 'count', 'other'].map(kind => [kind,
     Number.isSafeInteger(value?.[kind]) && value[kind] >= 0 && value[kind] <= 50000 ? value[kind] : 0]));
 }
@@ -38,10 +38,10 @@ export function safeQuantitativeAudit(value) {
   const numericSourceAudit = safeNumericSourceAudit(value.numericSourceAudit);
   return { numericStatus: value.numericStatus,
     ...(typeof value.numericDiagnosticId === 'string' && /^[a-f0-9]{32}$/.test(value.numericDiagnosticId) ? {numericDiagnosticId:value.numericDiagnosticId} : {}),
-    numericOmittedTypes: safeNumericOmittedTypes(value.numericOmittedTypes),
+    numericUnmatchedTypes: safeNumericUnmatchedTypes(value.numericUnmatchedTypes),
     numericFileEvidenceSkipReasons: safeFileEvidenceSkipReasons(value.numericFileEvidenceSkipReasons),
     ...(numericSourceAudit ? { numericSourceAudit } : {}),
-    ...Object.fromEntries(['numericExecutionCommands', 'numericExecutionFiles', 'numericOmittedCount']
+    ...Object.fromEntries(['numericExecutionCommands', 'numericExecutionFiles', 'numericUnmatchedCount']
       .filter(key => Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 50000).map(key => [key, value[key]])),
     numericDrafts: safeNumericDrafts(value.numericDrafts),
     ...(['result_agent_model_request_failed', 'result_agent_model_request_timeout'].includes(value.numericModelFailure)

@@ -50,7 +50,7 @@ bun "$BOTMUX_FENCE_SCRIPT" -- node scripts/evaluate-analysis-baseline.mjs \
 - `elapsedMs`：该尝试的墙钟总耗时，含既有重试。
 - `modelRounds`：现有 audit 的 `modelAttemptCount`，实际推理 HTTP 请求数，不是聊天 UI 中的轮次数。
 - `scriptRuns`：现有 audit 的 `nativeCommandCount`，命令执行数；一个命令可启动多个脚本，所以它是脚本执行的现有观测口径。
-- `omittedNumbers`：数字核对的 `numericOmittedCount`。
+- `omittedNumbers`：评测记录沿用的字段名，读取数字核对的 `numericUnmatchedCount`，兼容旧版的 `numericOmittedCount`。新版在正文和表格保留未核对的数字，并在原位标注。
 - `helperCallCount`：可观测的工具函数调用次数，包含工具内部调用；partial/unavailable 为 null。汇总分别列已知次数与次数未知的尝试数。旧输出没有此字段时不估算，重新评分不重新采样。
 - `helperUsed`：现有 helper usage 是否观测到调用。不可观测时是 null，不伪装成没有调用。
 - `keyNumbersMatch`：按列头与行标定位表格单元格，支持横表和竖表；正文按标签及指标对应取值。多指标时区分数量、金额、平均金额，不能用相邻列的正确数字抵消错列。支持千分位、小数、全角数字、负号及日期别名；百分比须带百分号，容差默认 0.005。忽略代码块及日期里的数值。它是关键数字自动评分，不证明全部结论正确；未列入的自然语言同义词仍可能需要在本机抽查。题库问题、数据行、参考数值均保持原样，仅补指标与列的对应标签。

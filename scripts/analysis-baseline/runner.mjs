@@ -29,7 +29,7 @@ export async function evaluate({runtimeConfig,pluginHome,run=runResultAgent,read
   const helperCallCount=usage?.status==='available'?Object.values(usage.functions||{}).filter(n=>Number.isSafeInteger(n)&&n>=0).reduce((a,b)=>a+b,0):null;
   const record={helperCallCount,failedOrRetriedScripts,scriptTracePartial:trace?.coverage!=='complete',outputFile:outputFile??null,caseId:test.id,category:test.category,repeat,succeeded:!!authored,elapsedMs:Math.max(0,now()-started),
    responseModel:typeof audit.responseModel==='string'&&/^[A-Za-z0-9_.:/-]{1,200}$/.test(audit.responseModel)?audit.responseModel:null,
-   modelRounds:integer(audit.modelAttemptCount),scriptRuns:integer(audit.nativeCommandCount),omittedNumbers:integer(audit.numericOmittedCount),
+   modelRounds:integer(audit.modelAttemptCount),scriptRuns:integer(audit.nativeCommandCount),omittedNumbers:integer(audit.numericUnmatchedCount ?? audit.numericOmittedCount),
    helperUsed:Object.values(usage?.functions||{}).some(n=>n>0)?true:usage?.status==='available'?false:null,
    ...(judgement||{passed:test.observation?null:false,...(test.observation?{observation:{handling:'analysis_failed'}}:{}),keyNumbersMatch:false,charts:null,excel:null,boundary:false}),
    errorCode:error?(/^result_agent_[a-z0-9_]{1,80}$/.test(error.message)?error.message:'evaluation_failed'):null};

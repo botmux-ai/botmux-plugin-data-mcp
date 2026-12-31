@@ -1,12 +1,12 @@
 import { prepareMessageCharts } from './message-charts.js';
 import { truncateReply } from './reply-tolerance.js';
-import { safeNumericDrafts, safeNumericSourceAudit, safeFileEvidenceSkipReasons, safeNumericOmittedTypes } from './quantitative-audit.js';
+import { safeNumericDrafts, safeNumericSourceAudit, safeFileEvidenceSkipReasons, safeNumericUnmatchedTypes } from './quantitative-audit.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, closeSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
-const policy = 'numeric-source-v2';
+const policy = 'numeric-source-v3';
 const checker = fileURLToPath(new URL('./verification/numeric_check.py', import.meta.url));
 const hash = value => createHash('sha256').update(value).digest('hex');
 
@@ -88,8 +88,8 @@ export async function verifyQuantitativeCandidate({ candidate, envelope, source,
     if (seal.files[index].digest !== snapshots[index].digest) throw new Error('result_agent_numeric_artifact_changed');
   });
   return { markdown, files, quantitativeSeal: seal,
-    audit: { numericStatus: result.status, numericOmittedCount: result.omitted_count,
-      numericOmittedTypes: safeNumericOmittedTypes(result.omitted_types),
+    audit: { numericStatus: result.status, numericUnmatchedCount: result.unmatched_count,
+      numericUnmatchedTypes: safeNumericUnmatchedTypes(result.unmatched_types),
       numericFileEvidenceSkipReasons: safeFileEvidenceSkipReasons(executionSources.fileSkipReasons),
       numericSourceAudit: safeNumericSourceAudit(result.source_audit),
       numericExecutionCommands: executionSources.commandCount || 0, numericExecutionFiles: executionSources.fileCount || 0,

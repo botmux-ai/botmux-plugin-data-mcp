@@ -125,6 +125,6 @@ const fs=require('fs');require('readline').createInterface({input:process.stdin}
   runtimeConfig:{value:key=>key==='DATA_MCP_RESULT_CLI_BIN'?cli:options.runtimeConfig.value(key)},validateNarrative() {}});
  const nativeDraft=join(nativeHome,'active-results-v1','numeric-task-debug',native.audit.numericDiagnosticId,'draft.md');
  assert.equal(readFileSync(nativeDraft,'utf8'),originalDraft,'native CLI archives the pre-verification reply');
- assert(!native.markdown.includes('87654.32'),'archived draft cannot supply numeric evidence');
+ assert(native.markdown.includes('87654.32（未核对）'),'archived draft cannot supply numeric evidence');
  console.log('task diagnostics: app gate/off path, actual tmp bytes, paired command records, permissions, opaque audit, cap/TTL/periodic cleanup and optional failure passed');
 }finally{closeSync(fd);rmSync(root,{recursive:true,force:true});}
