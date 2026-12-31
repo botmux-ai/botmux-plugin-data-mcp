@@ -47,9 +47,9 @@ async function scenario(mode,extra={}){
  const delivered=['pass','bad','invalid'].includes(mode)||recoverable;
  assert.equal(!!result,delivered);
  assert.equal(recoveries,recoverable?1:0);
- if(delivered){assertQuantitativeSeal(result);if(mode==='bad')assert(result.markdown.includes('999.99（未核对）'));
+ if(delivered){assertQuantitativeSeal(result);
   if(mode==='pass'){assert.equal(result.audit.numericStatus,'verified');assert(result.markdown.includes('3.75'));}
-  else if(mode==='bad'){assert(result.markdown.includes('安全的摘要'));assert(result.markdown.includes('3.75'));assert.equal(result.audit.numericStatus,'partial');}
+  else if(mode==='bad'){assert.equal(result.markdown,'安全的摘要。错误数字999.99。合计 3.75。');assert.equal(result.audit.numericStatus,'partial');}
   else {assert(result.markdown.includes('分析未能完成'));assert(result.markdown.includes('0009'));assert(result.markdown.includes('1.25'));}
  }else{assert(error);assert(userFailureMarkdown({error_code:error.message}).length);}
  if(mode==='bad')assert(event.numeric_verification.numericDrafts[0].reasons.some(r=>r.code==='unbound_quantitative_text'));
