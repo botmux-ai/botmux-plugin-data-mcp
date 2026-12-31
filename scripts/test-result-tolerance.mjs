@@ -67,7 +67,7 @@ try {
  } finally {closeSync(fd);closeSync(out);}
  const envelope={manifest:{columns:['amount'],row_count:1},rows:[{amount:'42.00'}]},source=Buffer.from(JSON.stringify(envelope));
  const verified=await verifyQuantitativeCandidate({candidate:'计算 731.25 元。独立结论。',envelope,source,files:[],outbound,taskId,python:process.env.DATA_MCP_TEST_PYTHON||'python3',deadlineMs:Date.now()+5000,executionSources:unknown.sources});
- assert.equal(verified.audit.numericStatus,'partial');assert(!verified.markdown.includes('731.25'));assert(verified.markdown.includes('独立结论'));
+ assert.equal(verified.audit.numericStatus,'partial');assert(verified.markdown.includes('731.25 元（未核对）'));assert(verified.markdown.includes('独立结论'));
  const chartPath=join(root,'synthetic-chart.png');writeFileSync(chartPath,'synthetic chart bytes');
  const longVerified=await verifyQuantitativeCandidate({candidate:'字'.repeat(49995),envelope,source,files:[{path:chartPath,filename:'synthetic-chart.png',type:'chart'}],outbound,taskId,python:process.env.DATA_MCP_TEST_PYTHON||'python3',deadlineMs:Date.now()+5000});
  assert(longVerified.markdown.length<=50000);assert(longVerified.markdown.includes('已截断'));assertQuantitativeSeal(longVerified);
