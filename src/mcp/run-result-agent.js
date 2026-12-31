@@ -27,6 +27,7 @@ export async function runResultAgent(result, args, runtimeConfig, timeoutMs, mod
     evaluationTrace: context.evaluationTrace === true,
     trustedAppId: context.trustedAppId,
     result,
+    analysisProgram: context.analysisProgram,
     question: originalQuestion + (context.recoveryHint || ''),
     trustedResourceUrls: context.trustedResourceUrls || [],
     requestedOutputs: requestedOutputs(args),

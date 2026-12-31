@@ -153,7 +153,61 @@ async function checkSiblingCandidate(p, identity=caller){
   assert.equal(conflict.candidate_definition_conflict,true);assert.equal(conflict.requires_confirmation,true);
  }finally{metadataResponse=metadata;}
 }
+async function checkProgramAdmission() {
+ const program = {language:'python', source:'raise RuntimeError("SYNTHETIC_PROGRAM_SOURCE")'};
+ const requestCountBefore = requests.length;
+ const status = {status:'submitted'};
+ const unavailable = {status:'failed',error_code:'protected_analysis_program_unavailable'};
+ const fixtureHost = join(root, 'program-host.env');
+ writeFileSync(fixtureHost, readFileSync(host,'utf8') + 'DATA_MCP_ANALYSIS_PROGRAM_TEST_APP_ID=cli_synthetic\n', {mode:0o600});
+ const protectedOnly = ['result_delivery_receipt_only_v1', 'data_mcp_blind_program_v1'];
+ const eligible = {...caller,hostCapabilities:[...protectedOnly,'result_delivery_deferred_v1']};
+ const plugin = start('dual',{DATA_MCP_ENV_FILE:fixtureHost});
+ const deliveries = ['deliver_query_result_for_user','continue_query_result_for_user'];
+ const properties = async (client, context = {}) => (await client.rpc('tools/list', context)).result.tools
+  .filter(tool => deliveries.includes(tool.name)).map(tool => Object.hasOwn(tool.inputSchema.properties,'analysis_program'));
+ const context = identity => ({_meta:{botmuxTrustedCaller:identity}});
+ try {
+  assert.deepEqual(await properties(plugin),[false,false]);
+  assert.deepEqual(await properties(plugin,{arguments:context(eligible)}),[false,false]);
+  for (const identity of [
+   {...eligible,hostCapabilities:protectedOnly},
+   {...eligible,hostCapabilities:['result_delivery_deferred_v1','data_mcp_blind_program_v1']},
+   {...eligible,hostCapabilities:['result_delivery_deferred_v1','result_delivery_receipt_only_v1']},
+   {...eligible,requestLarkAppId:'cli_other'},
+   {...eligible,requestUserUnionId:undefined},
+   {...eligible,senderType:'bot'},
+   {...eligible,source:'schedule_creator',taskId:'synthetic_schedule'},
+  ]) {
+   assert.deepEqual(await properties(plugin,context(identity)),[false,false]);
+   for (const tool of deliveries) {
+    const expected = identity.hostCapabilities.includes('result_delivery_receipt_only_v1')
+     ? unavailable : {...unavailable,status:'error'};
+    assert.deepEqual(payload(await plugin.call(tool,{analysis_program:program,hostCapabilities:eligible.hostCapabilities},identity)),expected);
+   }
+  }
+  assert.deepEqual(await properties(plugin,context(eligible)),[true,true]);
+  for (const tool of deliveries) {
+   const invalid = {...program,source:'值'.repeat(11000)}; // 33,000 UTF-8 bytes
+   assert.deepEqual(payload(await plugin.call(tool,{analysis_program:invalid},eligible)),
+    {status:'failed',error_code:'invalid_analysis_program'});
+  }
+  assert.deepEqual(payload(await plugin.call('get_query_delivery_status_for_user',{},eligible)),status);
+ } finally { await plugin.close(); }
+ for (const overrides of [
+  {DATA_MCP_ANALYSIS_PROGRAM_TEST_APP_ID:'cli_synthetic'},
+  {DATA_MCP_ENV_FILE:fixtureHost, DATA_MCP_RESULT_DELIVERY_READ_POLICY:'legacy'},
+ ]) {
+  const disabled = start('dual', overrides);
+  try { assert.deepEqual(await properties(disabled,context(eligible)),[false,false]); }
+  finally { await disabled.close(); }
+ }
+ assert.equal(requests.length,requestCountBefore);
+ assert.equal(models,0);
+}
+
 try{
+ await checkProgramAdmission();
  for(const mode of [undefined,'single']){
   const p=start(mode);const names=(await p.rpc('tools/list')).result.tools.map(t=>t.name);
   assert(names.includes('run_query_for_user'));assert(!names.includes('deliver_query_result_for_user'));assert(!names.includes('continue_query_result_for_user'));assert(!names.includes('get_query_delivery_status_for_user'));assert(!names.includes('inspect_registered_resources_for_user'));

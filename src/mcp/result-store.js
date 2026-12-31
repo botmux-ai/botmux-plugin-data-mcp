@@ -399,6 +399,18 @@ export class ResultStore {
   audit(identity, turnId, question, version, status, now = Date.now(), detail = {}) {
     const { bindingKey } = this.binding(identity);
     const safeDetail = {};
+    const program = detail.analysisProgramAudit;
+    if (program && ['succeeded', 'unavailable', 'timeout', 'cancelled', 'monitor_failed', 'memory_limit',
+      'process_exit', 'insufficient_budget', 'required_columns_missing', 'output_rejected'].includes(program.reason)
+      && Number.isSafeInteger(program.elapsedMs) && program.elapsedMs >= 0) {
+      safeDetail.analysis_program = {
+        reason: program.reason,
+        elapsed_ms: program.elapsedMs,
+        ...(Number.isInteger(program.exitCode) && program.exitCode >= 0 && program.exitCode <= 255
+          ? { exit_code: program.exitCode } : {}),
+      };
+    }
+
     if (['result_processing_started', 'result_processing_failed', 'delivery_requested'].includes(status)
       && /^[a-f0-9-]{36}$/.test(detail.generationId ?? '')) {
       safeDetail.attempt_binding = bindingKey;

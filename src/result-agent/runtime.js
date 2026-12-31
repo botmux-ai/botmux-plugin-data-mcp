@@ -1,3 +1,6 @@
+import { rmSync } from 'node:fs';
+import { programFailureAudit, runAnalysisProgram } from './program-runner.js';
+import { sealQuantitativeResult, verifyQuantitativeCandidate } from './quantitative-verification.js';
 import { querySourceFields } from './query-source.js';
 import { deactivateUntrustedUrls } from './reply-tolerance.js';
 import { combineQuantitativeAudit } from './quantitative-audit.js';
@@ -469,9 +472,57 @@ export async function runInternalResultAgent(options) {
   try{completenessAudit=checkResultRequirements(options.result,envelope,options.resultRequirements);}
   catch(error){throw attachAudit(error,{schemaVersion:1,promptTemplateVersion:PROMPT_TEMPLATE_VERSION,...error.resultAgentAudit});}
   envelope.manifest.control_columns=options.resultRequirements?[options.resultRequirements.expected_row_count_column]:[];
-  const config={...modelConfig(options.runtimeConfig),pluginHome:options.pluginHome,parentPid:options.parentPid,deadlineMs:Number.isFinite(options.deadlineMs)?options.deadlineMs:Date.now()+RESULT_WORKER_TIMEOUT_MS-500};
+  let analysisProgramAudit;
+  if (options.analysisProgram) {
+    const startedAt = performance.now();
+    const elapsed = () => Math.round(performance.now() - startedAt);
+    const deadlineMs = options.deadlineMs ?? Date.now()+RESULT_WORKER_TIMEOUT_MS-500;
+    const python = options.runtimeConfig.value('DATA_MCP_RESULT_CLI_PYTHON') || 'python3';
+    let programResult;
+    try {
+      programResult = await runAnalysisProgram({program:options.analysisProgram,envelope,pluginHome:options.pluginHome,
+        python,deadlineMs,requestedOutputs:outputs,trustedResourceUrls:options.trustedResourceUrls});
+      Object.assign(programResult.audit,completenessAudit);
+      const { manifest, rows } = envelope;
+      const incomplete = manifest.truncated || manifest.truncation_uncertain
+        || manifest.row_count !== rows.length || manifest.rows_before_limit_at_least > rows.length;
+      if (incomplete) {
+        programResult.markdown = '结果不完整或完整性未确认，仅基于已返回行。\n\n' + programResult.markdown;
+      } else if (manifest.user_limit_reached && !manifest.limit_injected && !manifest.limit_capped) {
+        programResult.markdown = '本次查询达到 SQL 设定的行数上限，分析基于已返回记录。\n\n' + programResult.markdown;
+      }
+      if (options.numericVerification) {
+        const source = JSON.stringify(envelope);
+        const audited = await verifyQuantitativeCandidate({candidate:programResult.markdown,envelope,source,
+          files:programResult.files,python,deadlineMs:Math.min(deadlineMs,Date.now()+1000),
+          trustedResourceUrls:options.trustedResourceUrls}).catch(() => undefined);
+        if (audited) Object.assign(programResult.audit,audited.audit);
+        programResult.quantitativeSeal = sealQuantitativeResult(programResult.markdown,programResult.files,source,'not_applicable');
+      }
+      if (options.parentPid && (process.ppid !== options.parentPid || !process.connected)) {
+        throw new Error('result_agent_parent_disconnected');
+      }
+      programResult.audit.analysisProgramAudit = { reason: 'succeeded', elapsedMs: elapsed(), exitCode: 0 };
+      return programResult;
+    } catch (error) {
+      analysisProgramAudit = programFailureAudit(error, elapsed());
+      for (const file of programResult?.files || []) {
+        try { rmSync(file.path); } catch {}
+      }
+      // The ordinary inner request below never receives code, exceptions or partial files.
+      const { analysisProgram: _discarded, ...fallbackOptions } = options;
+      options = fallbackOptions;
+    }
+  }
+  let config;
+  try { config={...modelConfig(options.runtimeConfig),pluginHome:options.pluginHome,parentPid:options.parentPid,deadlineMs:Number.isFinite(options.deadlineMs)?options.deadlineMs:Date.now()+RESULT_WORKER_TIMEOUT_MS-500}; }
+  catch (error) {
+    if (!analysisProgramAudit) throw error;
+    throw attachAudit(error, { ...error.resultAgentAudit, analysisProgramAudit });
+  }
     const nativeAudit={schemaVersion:1,...completenessAudit,executionStrategy:'direct',inputRowCount:envelope.rows.length,tokenBudgetStatus:'unavailable',
       modelId:config.model,promptTemplateVersion:'result-agent-native-cli-v1',inputEncoding:'protected-file-v1'};
+    if (analysisProgramAudit) nativeAudit.analysisProgramAudit = analysisProgramAudit;
     if(!config.tokenizeEndpoint)throw attachAudit(new Error('result_agent_token_budget_unavailable'),{...nativeAudit,tokenBudgetStatus:'unavailable'});
     const budgetMemo=createTokenBudgetMemo({ ensureTime:()=>requireTime(config), measure:async body=>{
       const counted=await postModelAttempt({...config,endpoint:config.tokenizeEndpoint,requestTimeoutMs:Math.min(config.requestTimeoutMs,30000)},body,options.runtimeConfig,options.onTestExceptionUsed,'tokenize');

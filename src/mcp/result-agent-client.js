@@ -75,6 +75,7 @@ export async function runIsolatedResultAgent(options) {
     hostToolAvailable: typeof options.executeHostTool === 'function',
     trustedResourceUrls: options.trustedResourceUrls,
     result: options.result,
+    analysisProgram: options.analysisProgram,
     resultRequirements: options.resultRequirements,
     question: options.question,
     requestedOutputs: options.requestedOutputs,
