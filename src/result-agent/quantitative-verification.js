@@ -53,7 +53,6 @@ export async function verifyQuantitativeCandidate({ candidate, envelope, source,
   if (Date.now() >= deadlineMs || signal?.aborted) throw new Error('result_agent_timeout');
   const snapshots = files.map(file => artifactSnapshot(file.path));
   const request = JSON.stringify({ envelope, candidate,
-    raster_chart: files.some(file => file.type === 'chart'),
     execution_outputs: executionSources.outputs || [], execution_incomplete: executionSources.incomplete === true,
     resource_urls: [...trustedResourceUrls, ...files.flatMap(file => [file.filename, encodeURIComponent(file.filename)])] });
   const result = await new Promise((resolve, reject) => {

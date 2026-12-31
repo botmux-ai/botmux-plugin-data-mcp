@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import sys
-from light_numbers import CHART, UNMATCHED_MARK, NumericSources, mark_unmatched
+from light_numbers import CHART, NumericSources, count_unmatched
 
 POLICY = 'numeric-source-v3'
 
@@ -14,7 +14,7 @@ POLICY = 'numeric-source-v3'
 TRUNCATED = '\n\n正文过长，已截断。'
 
 
-def truncate(text, limit=50000):
+def truncate(text, limit):
     # Use the same UTF-16 budget as the host, including astral characters.
     encoded = text.encode('utf-16-le', errors='surrogatepass')
     if len(encoded) <= 2 * limit:
@@ -26,11 +26,6 @@ def truncate(text, limit=50000):
             break
     prefix = re.sub(r'https?://[^\s<>\x22\x60\\\])}]*$', '', prefix, flags=re.I)
     prefix = re.sub(r'[+-]?[0-9][0-9,.]*(?:[%元万亿KM]|万元|亿元)?$', '', prefix)
-    for length in range(len(UNMATCHED_MARK) - 1, 0, -1):
-        if prefix.endswith(UNMATCHED_MARK[:length]) and re.search(r'[0-9%％元万亿KM]$', prefix[:-length]):
-            # Keep the original token and its annotation together at the boundary.
-            prefix = re.sub(r'[+−-]?[0-9][0-9,.]*(?:[ \t]*[%％元万亿KM]+)?$', '', prefix[:-length])
-            break
     return prefix, True
 
 
@@ -52,22 +47,6 @@ def verify(request):
     envelope, text = request['envelope'], request['candidate']
     if not isinstance(text, str):
         raise ValueError('candidate')
-    text, input_cut = truncate(text)
-    sources = NumericSources(envelope['rows'])
-    source_count = len(sources.values)
-    for output in request.get('execution_outputs', []):
-        sources.add_output(output)
-    fallback = not text.strip()
-    if fallback:
-        text = source_table(envelope)
-    has_chart = CHART.search(text) is not None
-    text, marker_ends = mark_unmatched(text, sources, request.get('resource_urls', []))
-    unmatched = len(marker_ends)
-    errors = [{'kind': 'narrative', 'code': 'unbound_quantitative_text'}] if unmatched else []
-    if fallback: errors.append({'kind': 'candidate', 'code': 'no_deliverable_content'})
-    incomplete = request.get('execution_incomplete') is True
-    if incomplete:
-        errors.append({'kind': 'candidate', 'code': 'execution_evidence_incomplete'})
     manifest = envelope['manifest']
     incomplete_source = any(manifest.get(k) is True for k in ('truncated', 'truncation_uncertain'))
     incomplete_source |= type(manifest.get('row_count')) is int and manifest['row_count'] != len(envelope['rows'])
@@ -78,20 +57,24 @@ def verify(request):
         notices.append('本次查询达到 SQL 设定的行数上限，分析基于已返回记录。')
     if incomplete_source:
         notices.append('结果不完整或完整性未确认，仅基于已返回行。')
-    checked = sources.checked - unmatched
-    if not checked and (has_chart or request.get('raster_chart') is True):
-        notices.append('图片数据未经程序核对。' if request.get('raster_chart') is True else '图表数据未经程序核对。')
+    footer = ''.join('\n\n' + notice for notice in notices)
+    limit = 50000 - len(footer)
+    text, truncated = truncate(text, limit)
+    fallback = not text.strip()
+    if fallback:
+        text, fallback_cut = truncate(source_table(envelope), limit)
+        truncated |= fallback_cut
 
-    def footer(count):
-        report = [f'有 {count} 个数字未能核对，已在正文标注。'] if count else []
-        return ''.join('\n\n' + notice for notice in [*notices, *report])
-
-    # Reserve space for the larger count and report only annotations visible after the cut.
-    final_body, output_cut = truncate(text, 50000 - len(footer(unmatched)) - (len(TRUNCATED) if input_cut else 0))
-    if input_cut and output_cut:
-        final_body, _ = truncate(text, 50000 - len(footer(unmatched)))
-    visible = sum(end <= len(final_body) for end in marker_ends)
-    text = final_body + (TRUNCATED if input_cut or output_cut else '') + footer(visible)
+    sources = NumericSources(envelope['rows'])
+    source_count = len(sources.values)
+    for output in request.get('execution_outputs', []):
+        sources.add_output(output)
+    unmatched = count_unmatched(text, sources, request.get('resource_urls', []))
+    errors = [{'kind': 'narrative', 'code': 'unbound_quantitative_text'}] if unmatched else []
+    if fallback: errors.append({'kind': 'candidate', 'code': 'no_deliverable_content'})
+    if request.get('execution_incomplete') is True:
+        errors.append({'kind': 'candidate', 'code': 'execution_evidence_incomplete'})
+    text += (TRUNCATED if truncated else '') + footer
     kinds = (['source'] if source_count else []) + (['execution'] if request.get('execution_outputs') else [])
     digest = hashlib.sha256('\n'.join(str(v) for v in sorted(sources.values)).encode()).hexdigest()
     return {'policy': POLICY, 'status': 'partial' if errors or incomplete_source else 'verified' if sources.checked else 'not_applicable',

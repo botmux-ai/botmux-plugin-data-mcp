@@ -163,20 +163,20 @@ try{
   const delivery=result.result._meta?.botmuxHostDelivery;assert(delivery);
   if(mode==='cli_crash')assert(delivery.markdown.includes('错误编号'));
   else if(['wrong','wrong_no_diagnostic','no_execution','foreign_execution','percent_bad','model_draft'].includes(mode)){
-   assert(delivery.markdown.includes('个数字未能核对，已在正文标注'));assert(delivery.markdown.includes('结论保留'));assert(!delivery.markdown.includes('错误编号'));
+   assert(delivery.markdown.includes('结论保留'));assert(!delivery.markdown.includes('错误编号'));
    const token=mode.startsWith('wrong')?'0.53':mode==='model_draft'?'87654.32':['no_execution','foreign_execution'].includes(mode)?'5.30':'0.3962%';
-   assert(delivery.markdown.includes(token+'（未核对）'));assert(!visible.includes(token));
+   assert(delivery.markdown.includes(token));assert(!visible.includes(token));
   }else if(mode==='count_printed'){for(const text of ['共 2 个工作日','1 天反超','最高为 3.20'])assert(delivery.markdown.includes(text),text);}
   else if(mode==='count_source'){assert(delivery.markdown.includes(`近6天记录数：${queryCountValue} 条。共 ${queryTotalValue} 行。`));assert(!delivery.markdown.includes('无法核对'));assert(!visible.includes(String(queryCountValue)));}
-  else if(mode==='count_missing'){assert(delivery.markdown.includes('9 个工作日'));assert(delivery.markdown.includes('8 天反超'));assert(delivery.markdown.includes('最高为 9.90（未核对）'));assert(delivery.markdown.includes('有 1 个数字未能核对，已在正文标注'));assert(delivery.markdown.includes('结论保留'));}
+  else if(mode==='count_missing'){assert(delivery.markdown.includes('9 个工作日'));assert(delivery.markdown.includes('8 天反超'));assert(delivery.markdown.includes('最高为 9.90'));assert(delivery.markdown.includes('结论保留'));}
   else if(mode==='percent_good')assert(delivery.markdown.includes('39.62%'));
-  else if(mode==='table'){assert(delivery.markdown.includes('中文表头'));assert(delivery.markdown.includes('5.30'));assert(delivery.markdown.includes('87654.32（未核对）'));}
+  else if(mode==='table'){assert(delivery.markdown.includes('中文表头'));assert(delivery.markdown.includes('5.30'));assert(delivery.markdown.includes('87654.32'));}
   else if(mode==='table_note')assert(delivery.markdown.includes(syntheticTable+'\n\n'+syntheticNote),'reply file separates table notes before delivery');
   else if(mode==='model_table_note'){
-   assert(delivery.markdown.includes(syntheticTable+'\n\n注：87654.32（未核对） | SYNTHETIC。说明保留。'),'model note is retained and marked as prose');
+   assert(delivery.markdown.includes(syntheticTable+'\n\n注：87654.32 | SYNTHETIC。说明保留。'),'model note is retained as prose');
   }
-  else if(mode==='helper_table'){assert(delivery.markdown.includes('39.62%'));assert(delivery.markdown.includes('5.30'));assert(!delivery.markdown.includes('个数字未能核对，已在正文标注'));assert(!delivery.markdown.includes('除外'));assert(!delivery.markdown.includes('已核对正文和表格中的'));}
-  else if(mode==='sparse_table'){assert(delivery.markdown.includes('| 分组 |'));assert(delivery.markdown.includes('| Synthetic B | 87654.32（未核对） |'));assert(delivery.markdown.includes('| Synthetic C | 76543.21（未核对） |'));assert(delivery.markdown.includes('结论保留'));}
+  else if(mode==='helper_table'){assert(delivery.markdown.includes('39.62%'));assert(delivery.markdown.includes('5.30'));assert(!delivery.markdown.includes('除外'));assert(!delivery.markdown.includes('已核对正文和表格中的'));}
+  else if(mode==='sparse_table'){assert(delivery.markdown.includes('| 分组 |'));assert(delivery.markdown.includes('| Synthetic B | 87654.32 |'));assert(delivery.markdown.includes('| Synthetic C | 76543.21 |'));assert(delivery.markdown.includes('结论保留'));}
   else if(mode==='qualitative')assert(delivery.markdown.includes('可能与结算节奏有关'));
   else if(mode==='empty'){assert(delivery.markdown.includes('分析未能完成'));assert(delivery.markdown.includes('2.10'));}
   else { assert(delivery.markdown.includes('5.30'),mode);if(mode==='computed')for(const token of ['2.65','0.55','52.38%'])assert(delivery.markdown.includes(token),token); }
@@ -192,8 +192,9 @@ try{
     assert.equal(original,mode.startsWith('wrong')?'合计 0.53。结论保留。':'SYNTHETIC_DRAFT_ONLY 87654.32。结论保留。\n');
     assert.equal(lstatSync(draftPath).mode&0o777,0o600);
    }
-   assert(delivery.markdown.includes((mode.startsWith('wrong')?'0.53':'87654.32')+'（未核对）'),'private draft never supplies numeric evidence');
+   assert.equal(trace.numericUnmatchedCount,1,'private draft never supplies numeric evidence');
   }
+  assert.doesNotMatch(delivery.markdown,/（未核对）|数字未能核对|数据未经程序核对/u);
   assert(!delivery.markdown.includes('未能采集'));assert(!delivery.markdown.includes('failed_command'));
   assert.equal(queryCalls-before,1);
   assert.equal(calls,mode==='cli_crash'?3:mode==='cli_retry'?2:1,mode);

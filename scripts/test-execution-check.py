@@ -17,7 +17,7 @@ def check(text, outputs=(), envelope=ENVELOPE, **more):
 
 
 class NumericExecutionCheck(unittest.TestCase):
-    def test_annotation_keeps_chart_fences_separate_from_headings(self):
+    def test_check_preserves_chart_fences_and_headings(self):
         missing = Decimal(97 * 101 + 13) / 100
         for newline, position in [(n, p) for n in ['\n', '\r\n'] for p in ['before', 'after', 'both']]:
             with self.subTest(newline=newline, position=position):
@@ -31,20 +31,21 @@ class NumericExecutionCheck(unittest.TestCase):
                              + (wrong if position != 'before' else ''))
                 result = check(candidate)
                 self.assertEqual(result['unmatched_count'], 2 if position == 'both' else 1)
-                self.assertIn(f'{missing:.2f} 元（未核对）', result['markdown'])
-                self.assertIn('结论保留。', result['markdown'])
-                self.assertIn('### 合成趋势' + boundary + chart + boundary + '图后说明。', result['markdown'])
+                self.assertEqual(result['markdown'], candidate)
 
     def test_long_reply_and_added_notices_are_truncated_without_failing(self):
-        for body in ['字' * 50001]:
-            result = check(body)
-            self.assertLessEqual(len(result['markdown']), 50000)
-            self.assertIn('已截断', result['markdown'])
-        complete = '字' * 49980 + ' 合计 2.14元。'
+        complete = '错误 87654.32元。' + '字' * 49980
         self.assertEqual(check(complete)['markdown'], complete)
-        result = check('错误 87654.32元。' + '字' * 49980)
-        self.assertIn('有 1 个数字未能核对，已在正文标注', result['markdown'])
-        self.assertLessEqual(len(result['markdown']), 50000)
+        for envelope, notice in [
+            (ENVELOPE, '正文过长，已截断。'),
+            ({**ENVELOPE, 'manifest': {**ENVELOPE['manifest'], 'truncated': True}},
+             '结果不完整或完整性未确认，仅基于已返回行。'),
+        ]:
+            with self.subTest(notice=notice):
+                result = check('字' * 50001, envelope=envelope)
+                self.assertLessEqual(len(result['markdown']), 50000)
+                self.assertIn('正文过长，已截断。', result['markdown'])
+                self.assertTrue(result['markdown'].endswith(notice))
 
     def test_truncated_registered_url_does_not_become_a_new_link(self):
         url = 'https://synthetic.invalid/path?token=' + 'a' * 100
@@ -52,12 +53,14 @@ class NumericExecutionCheck(unittest.TestCase):
         self.assertNotIn('https://synthetic.invalid', result['markdown'])
         self.assertIn('已截断', result['markdown'])
 
-    def test_total_typo_is_marked_alongside_the_independent_conclusion(self):
+    def test_unmatched_number_is_counted_and_body_is_unchanged(self):
         wrong = TOTAL / 10
-        result = check(f'合计 {wrong:.2f} 元。结论仍保留。', [str(TOTAL)])
-        self.assertIn(f'合计 {wrong:.2f} 元（未核对）', result['markdown'])
-        self.assertIn('结论仍保留', result['markdown'])
+        body = f'合计 {wrong:.2f} 元。结论仍保留。'
+        result = check(body, [str(TOTAL)])
+        self.assertEqual(result['markdown'], body)
         self.assertEqual(result['unmatched_count'], 1)
+        self.assertEqual(result['unmatched_types']['amount'], 1)
+        self.assertIn({'kind': 'narrative', 'code': 'unbound_quantitative_text'}, result['errors'])
         self.assertEqual(check(f'合计 {TOTAL:.2f} 元。', [str(TOTAL)])['status'], 'verified')
 
     def test_scales_and_rounding_use_original_values(self):
@@ -89,7 +92,7 @@ class NumericExecutionCheck(unittest.TestCase):
     def test_tables_share_the_body_check_and_headers_are_free_text(self):
         result=check('| 中文表头 |\n| --- |\n| 2.14 |\n| 98765.43 |\n\n独立结论。')
         self.assertIn('中文表头',result['markdown']);self.assertIn('2.14',result['markdown'])
-        self.assertIn('| 98765.43（未核对） |',result['markdown']);self.assertIn('独立结论',result['markdown'])
+        self.assertIn('| 98765.43 |',result['markdown']);self.assertIn('独立结论',result['markdown'])
         self.assertEqual(result['unmatched_count'],1)
 
     def test_dates_years_row_numbers_and_resource_names_are_metadata(self):
@@ -113,7 +116,7 @@ class NumericExecutionCheck(unittest.TestCase):
                 self.assertEqual(check(body, [source])['markdown'], body)
             for body in marked:
                 result = check(body, [source])
-                self.assertIn('元（未核对）', result['markdown'])
+                self.assertEqual(result['markdown'], body)
                 self.assertEqual(result['unmatched_count'], 1)
         self.assertEqual(check('降低 40.0%。', ['-40.00%'])['unmatched_count'], 0)
 
@@ -137,62 +140,7 @@ class NumericExecutionCheck(unittest.TestCase):
             self.assertEqual(check(body, [str(-points / 100)])['unmatched_count'], 1)
             self.assertEqual(check(f'占比 {points}%。', [str(points)])['unmatched_count'], 1)
 
-    def test_arithmetic_uses_verified_numbers_in_the_same_sentence_or_row(self):
-        cases = [
-            ('1240 元 → 1550 元，增加 310 元，增长 25.0%。', ['1240','1550']),
-            ('样本 291 件、总数 970 件，占比 30.0%。', ['291','970']),
-            ('0.32% → 0.35%，上升 0.03 个百分点。', ['0.32%','0.35%']),
-            ('| 基期 | 本期 | 差额 |\n| --- | --- | --- |\n| 1240 元 | 1550 元 | +310 元 |', ['1240','1550']),
-            ('先看 1550 元和 1240 元，减少 310 元，下降 20.0%。', ['1240','1550']),
-        ]
-        for body, observed in cases:
-            with self.subTest(body=body):
-                self.assertEqual(check(body, observed)['markdown'], body)
-
-    def test_arithmetic_keeps_wrong_unsupported_and_out_of_scope_values_marked(self):
-        cases = [
-            ('1240 元 → 1550 元，增加 311 元。', ['1240','1550'], '311 元'),
-            ('1240 元 → 1550 元，下降 310 元。', ['1240','1550'], '310 元'),
-            ('1240 元 → 1550 元，下降 25.0%。', ['1240','1550'], '25.0%'),
-            ('1240 元 → 1550 元，增加 310 元。', ['1240'], '310 元'),
-            ('上期 1240 元。本期 1550 元，差额 310 元。', ['1240','1550'], '310 元'),
-            ('First 1240 元. Then 1550 元，差额 310 元。', ['1240','1550'], '310 元'),
-            ('1240 元、1550 笔，差额 310 元。', ['1240','1550'], '310 元'),
-            ('750 笔与 300 笔，前者是后者的 2.5 倍。', ['750','300'], '2.5'),
-            ('| 数量 | 差额 |\n| --- | --- |\n| 1240 元 | — |\n| 1550 元 | 310 元 |', ['1240','1550'], '310 元'),
-            ('第201行有 1440 元，差额 1239 元。', ['201','1440'], '1239 元'),
-            ('| 基期 | 本期 | 差额 |\n| --- | --- | --- |\n| 1240 元 | 1550 元 | -310 元 |', ['1240','1550'], '-310 元'),
-        ]
-        for body, observed, marked in cases:
-            with self.subTest(body=body):
-                self.assertIn(marked + '（未核对）', check(body, observed)['markdown'])
-
-    def test_arithmetic_preserves_operand_sign(self):
-        observed = ['-240', '360']
-        body = '-240 元 → 360 元，增加 600 元。'
-        self.assertEqual(check(body, observed)['markdown'], body)
-        for body in ('-240 元 → 360 元，增加 120 元。',
-                     '240 元 → 360 元，增加 120 元。',
-                     '减少 240 元 → 360 元，增加 120 元。'):
-            with self.subTest(body=body):
-                self.assertIn('120 元（未核对）', check(body, observed)['markdown'])
-
-    def test_arithmetic_reuses_proof_without_chaining(self):
-        body = '先看 1240 元与 1550 元，增加 310 元，另有 930 元。再说明差额为 310 元，另称减少 310 元。'
-        result = check(body, ['1240','1550'])
-        self.assertIn('增加 310 元，另有 930 元（未核对）', result['markdown'])
-        self.assertIn('再说明差额为 310 元，另称减少 310 元（未核对）。', result['markdown'])
-        body = '1240 元与 1550 元，差额 310 元。另称减少 310 元。'
-        self.assertIn('另称减少 310 元（未核对）。', check(body, ['1240','1550'])['markdown'])
-
-    def test_local_arithmetic_has_an_input_cap(self):
-        values = [1590 + 17 * i for i in range(15)]
-        for limit, expected in [(14, 0), (15, 1)]:
-            seen = values[:limit]
-            body = '、'.join(f'{value} 元' for value in seen) + '，首两项相差 17 元。'
-            self.assertEqual(check(body, list(map(str, seen)))['unmatched_count'], expected)
-
-    def test_number_marking_never_rewrites_urls_or_attachment_names(self):
+    def test_check_excludes_urls_and_attachment_names(self):
         link = '[参考 87654.32](https://synthetic.invalid/report/76543.21?count=12345)'
         image = '![图 98765.43](chart 12345.67.png)'
         name = '附件名称 87654.32.xlsx'
@@ -201,7 +149,7 @@ class NumericExecutionCheck(unittest.TestCase):
         for protected in [link, image, name]:
             self.assertIn(protected, result['markdown'])
         self.assertEqual(result['unmatched_count'], 1)
-        self.assertIn('正文 87654.32（未核对）。', result['markdown'])
+        self.assertIn('正文 87654.32。', result['markdown'])
 
     def test_integers_and_scientific_execution_output(self):
         result=check('合计 7000 笔。',['7e3'])
@@ -213,26 +161,6 @@ class NumericExecutionCheck(unittest.TestCase):
         self.assertEqual(check(text)['markdown'], text)
         checked = check(text + ' 金额 8 元。占比 6%。变化下降 2。')
         self.assertEqual(checked['unmatched_count'], 3)
-
-    def test_notice_only_reports_unmatched_values_and_unchecked_charts(self):
-        result = check('已算值 4.00。错值 76543.21。', ['4'], raster_chart=True)
-        self.assertEqual(result['checked_count'], 1)
-        self.assertEqual(result['unmatched_count'], 1)
-        self.assertEqual(result['markdown'].split('\n\n')[-1],
-                         '有 1 个数字未能核对，已在正文标注。')
-        self.assertNotIn('已核对', result['markdown'])
-        self.assertNotIn('数字轻检查', result['markdown'])
-        self.assertNotIn('部分数字未能核验', result['markdown'])
-        good = check('已算值 4.00。', ['4'])
-        self.assertEqual(good['markdown'], '已算值 4.00。')
-        self.assertEqual(good['checked_count'], 1)
-        self.assertNotIn('无法核对', good['markdown'])
-        self.assertNotIn('除外', good['markdown'])
-        chart = '```vega-lite\n{"data":{"values":[{"x":1,"y":2}]}}\n```'
-        native = check('已算值 4.00。\n' + chart, ['4'])
-        self.assertEqual(native['markdown'], '已算值 4.00。\n' + chart)
-        self.assertIn(chart, native['markdown'])
-        self.assertNotIn('已核对', check('独立结论。')['markdown'])
 
     def test_incomplete_result_notice_survives_without_positive_footer(self):
         for detail in [{'truncated': True}, {'truncation_uncertain': True},
@@ -274,7 +202,7 @@ class NumericExecutionCheck(unittest.TestCase):
     def test_not_a_self_declared_ledger_or_formula_language(self):
         result=check('未经执行的计算 53.21。独立结论。')
         self.assertEqual(result['unmatched_count'],1)
-        self.assertIn('53.21（未核对）',result['markdown'])
+        self.assertIn('53.21',result['markdown'])
         self.assertEqual(result['policy'],POLICY)
 
     def test_incomplete_capture_disclosed_no_source_values_in_audit(self):
@@ -285,7 +213,7 @@ class NumericExecutionCheck(unittest.TestCase):
         self.assertEqual(set(result['source_audit']),{'kinds','count','hash'})
         self.assertNotIn('2.14',json.dumps(result['source_audit']))
 
-    def test_whole_sentences_and_list_items_remain_after_marking(self):
+    def test_check_preserves_whole_sentences_and_list_items(self):
         # Unsupported sentinel values come from independent digit patterns.
         wrong = '87654.32'
         for stop in '。！？；':
@@ -303,9 +231,9 @@ class NumericExecutionCheck(unittest.TestCase):
         for text in [f'**错误 {wrong}。保留结论**。', f'**保留结论。错误 {wrong}**。',
                      f'错误 {wrong}。保留结论，', f'错误 {wrong}。保留结论、']:
             with self.subTest(text=text):
-                body = check(text)['markdown'].split('\n\n已核对')[0]
+                body = check(text)['markdown']
                 self.assertEqual(body.count('**') % 2, 0)
-                self.assertIn(f'{wrong}（未核对）', body)
+                self.assertIn(f'{wrong}', body)
                 self.assertIn('保留结论', body)
 
     def test_bold_pairs_and_plain_vertical_bar_keep_independent_sentences(self):
@@ -315,11 +243,11 @@ class NumericExecutionCheck(unittest.TestCase):
         result = check('**错误 87654.32元。保留甲**。\n\n**独立乙**。')
         self.assertIn('保留甲**。', result['markdown'])
         self.assertIn('**独立乙**。', result['markdown'])
-        self.assertIn('87654.32元（未核对）', result['markdown'])
+        self.assertIn('87654.32元', result['markdown'])
         result = check('保留甲 | 保留乙。错误 87654.32元。独立结论。')
         self.assertIn('保留甲 | 保留乙。', result['markdown'])
         self.assertIn('独立结论。', result['markdown'])
-        self.assertIn('错误 87654.32元（未核对）', result['markdown'])
+        self.assertIn('错误 87654.32元', result['markdown'])
 
     def test_code_literal_stars_do_not_pair_with_bold_and_bold_comma_tail_is_cleaned(self):
         for code in ['`**`', '``**``', '```text\n**\n```', '~~~text\n**\n~~~']:
@@ -361,7 +289,7 @@ class NumericExecutionCheck(unittest.TestCase):
         # Code formatting protection must not turn code into unchecked evidence.
         result = check('```text\n87654.32\n```')
         self.assertEqual(result['unmatched_count'], 1)
-        self.assertIn('87654.32（未核对）', result['markdown'])
+        self.assertIn('87654.32', result['markdown'])
 
     def test_bare_money_scales_are_amount_unless_a_nonmoney_unit_follows(self):
         for scale in ['万', '亿']:
@@ -380,8 +308,8 @@ class NumericExecutionCheck(unittest.TestCase):
         text = '表前结论。\n\n' + table(['2.14', '87654.32', '76543.21']) + '\n\n表后结论。'
         checked = check(text)
         self.assertIn('| 分组 |', checked['markdown'])
-        self.assertIn('| Synthetic 1 | 87654.32（未核对） |', checked['markdown'])
-        self.assertIn('| Synthetic 2 | 76543.21（未核对） |', checked['markdown'])
+        self.assertIn('| Synthetic 1 | 87654.32 |', checked['markdown'])
+        self.assertIn('| Synthetic 2 | 76543.21 |', checked['markdown'])
         self.assertIn('表前结论', checked['markdown'])
         self.assertIn('表后结论', checked['markdown'])
         self.assertEqual(checked['unmatched_count'], 2)
@@ -390,24 +318,19 @@ class NumericExecutionCheck(unittest.TestCase):
             kept = check(table(['2.14', '87654.32'], total))['markdown']
             self.assertIn('| 分组 |', kept)
             self.assertIn('| Synthetic 0 |', kept)
-            self.assertIn('| Synthetic 1 | 87654.32（未核对） |', kept)
+            self.assertIn('| Synthetic 1 | 87654.32 |', kept)
             self.assertNotIn('此表数字', kept)
         good = table(['2.14'])
-        both = check(table(['87654.32']) + '\n\n' + good)['markdown']
-        self.assertEqual(both.count('（未核对）'), 1)
-        self.assertIn(good, both)
+        text = table(['87654.32']) + '\n\n' + good
+        both = check(text)
+        self.assertEqual(both['markdown'], text)
+        self.assertEqual(both['unmatched_count'], 1)
 
     def test_free_chart_protocol_preserved_without_parsing_configuration(self):
         chart='```vega-lite\n{"width":765,"data":{"values":[{"x":1,"y":2}]}}\n```'
         result=check('结论。\n'+chart)
-        self.assertIn(chart,result['markdown'])
-        self.assertEqual(result['markdown'].split('\n\n')[-1], '图表数据未经程序核对。')
-        self.assertNotIn('已核对', result['markdown'])
-        raster = check('结论。', raster_chart=True)
-        self.assertEqual(raster['markdown'].split('\n\n')[-1], '图片数据未经程序核对。')
-        self.assertNotIn('已核对', raster['markdown'])
-        self.assertNotIn('同源', result['markdown'])
-        self.assertNotIn('已验证', result['markdown'])
+        self.assertEqual(result['markdown'], '结论。\n' + chart)
+        self.assertEqual(result['unmatched_count'], 0)
 
 
 if __name__ == '__main__': unittest.main()
