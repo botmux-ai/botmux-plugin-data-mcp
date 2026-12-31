@@ -155,14 +155,25 @@ class NumericExecutionCheck(unittest.TestCase):
             ('1240 元 → 1550 元，下降 25.0%。', ['1240','1550'], '25.0%'),
             ('1240 元 → 1550 元，增加 310 元。', ['1240'], '310 元'),
             ('上期 1240 元。本期 1550 元，差额 310 元。', ['1240','1550'], '310 元'),
+            ('First 1240 元. Then 1550 元，差额 310 元。', ['1240','1550'], '310 元'),
             ('1240 元、1550 笔，差额 310 元。', ['1240','1550'], '310 元'),
             ('750 笔与 300 笔，前者是后者的 2.5 倍。', ['750','300'], '2.5'),
             ('| 数量 | 差额 |\n| --- | --- |\n| 1240 元 | — |\n| 1550 元 | 310 元 |', ['1240','1550'], '310 元'),
-            ('| 序号 | 数量 | 差额 |\n| --- | --- | --- |\n| 201 | 1440 | 1239 |', ['201','1440'], '1239'),
+            ('第201行有 1440 元，差额 1239 元。', ['201','1440'], '1239 元'),
         ]
         for body, observed, marked in cases:
             with self.subTest(body=body):
                 self.assertIn(marked + '（未核对）', check(body, observed)['markdown'])
+
+    def test_arithmetic_preserves_operand_sign(self):
+        observed = ['-240', '360']
+        body = '-240 元 → 360 元，增加 600 元。'
+        self.assertEqual(check(body, observed)['markdown'], body)
+        for body in ('-240 元 → 360 元，增加 120 元。',
+                     '240 元 → 360 元，增加 120 元。',
+                     '减少 240 元 → 360 元，增加 120 元。'):
+            with self.subTest(body=body):
+                self.assertIn('120 元（未核对）', check(body, observed)['markdown'])
 
     def test_arithmetic_reuses_proof_without_chaining(self):
         body = '1240 元 → 1550 元，增加 310 元，另有 930 元。再说明差额为 310 元，另称减少 310 元。'
