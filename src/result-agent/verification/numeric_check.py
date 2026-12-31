@@ -50,7 +50,6 @@ def verify(request):
     manifest = envelope['manifest']
     incomplete_source = any(manifest.get(k) is True for k in ('truncated', 'truncation_uncertain'))
     incomplete_source |= type(manifest.get('row_count')) is int and manifest['row_count'] != len(envelope['rows'])
-    incomplete_source |= type(manifest.get('rows_before_limit_at_least')) is int and manifest['rows_before_limit_at_least'] > len(envelope['rows'])
     notices = []
     if (not incomplete_source and manifest.get('user_limit_reached') is True
             and not (manifest.get('limit_injected') or manifest.get('limit_capped'))):
