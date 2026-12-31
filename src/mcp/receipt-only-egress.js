@@ -15,7 +15,7 @@ const ACCESS_AUDIT_FIELDS = new Set([
   'differences', 'system_tables_projection', 'system_tables_schema_fingerprint',
   'system_tables_metadata_fingerprint', 'system_tables_distributed_fingerprint',
   'has_column_grants', 'error_code', 'node_errors', 'inconclusive_subjects', 'resource_metadata_anomalies',
-  'identical_nodes', 'node_fingerprints', 'results_omitted', 'node_results_omitted', 'table_presence',
+  'identical_nodes', 'node_fingerprints', 'results_omitted', 'node_results_omitted', 'table_presence', 'row_policy_status',
 ]);
 const ACCESS_AUDIT_ERROR_CODES = new Set([
   'access_audit_incomplete', 'access_inspection_incomplete', 'access_inspection_metadata_incomplete',
@@ -146,13 +146,22 @@ function accessAuditBody(name, body) {
     if (coverage.size !== nodes.size * body.target_tables.length || coverage.size !== body.table_presence.length
       || (body.verdict === 'consistent' && body.table_presence.some(entry => entry.status !== 'present'))) return false;
   }
+  if (body.row_policy_status !== undefined) {
+    if (name !== 'inspect_ck_subjects_by_table' || body.status !== 'success'
+      || !safeArray(body.target_tables, table => typeof table === 'string'
+        && table.split('.').length === 2 && table.split('.').every(part => IDENTIFIER.exec(part)?.[0] === part))
+      || !unique(body.target_tables) || body.target_tables.length < 1 || body.target_tables.length > 50
+      || !hasOnlyFields(body.row_policy_status, new Set(body.target_tables))
+      || Object.keys(body.row_policy_status).length !== body.target_tables.length
+      || !Object.values(body.row_policy_status).every(status => ['present', 'absent', 'unknown'].includes(status))) return false;
+  }
   if (body.inconclusive_subjects !== undefined && !safeArray(body.inconclusive_subjects, entry =>
     hasOnlyFields(entry, ACCESS_AUDIT_SUBJECT_FIELDS) && Object.values(entry).every(auditScalar))) return false;
   if (body.node_errors !== undefined && !safeArray(body.node_errors, entry =>
     hasOnlyFields(entry, ACCESS_AUDIT_NODE_ERROR_FIELDS) && Object.values(entry).every(auditScalar)
       && (nodeId(entry.node) || entry.node === 'all' || (cluster && entry.node === 'cluster'))
       && typeof entry.reason === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(entry.reason))) return false;
-  const nested = new Set([baseline ? 'anomalies' : 'results', 'node_results', 'differences', 'inconclusive_subjects', 'node_errors', 'resource_metadata_anomalies', 'identical_nodes', 'node_fingerprints', 'table_presence']);
+  const nested = new Set([baseline ? 'anomalies' : 'results', 'node_results', 'differences', 'inconclusive_subjects', 'node_errors', 'resource_metadata_anomalies', 'identical_nodes', 'node_fingerprints', 'table_presence', 'row_policy_status']);
   if (!Object.entries(body).every(([key, value]) => nested.has(key) || auditScalar(value)
     || safeArray(value, entry => typeof entry === 'string'))) return false;
   if (body.status === 'success') return body.node_errors === undefined && body.error_code === undefined;

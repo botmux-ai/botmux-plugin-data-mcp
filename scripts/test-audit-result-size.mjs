@@ -51,6 +51,11 @@ const {resource_metadata_anomalies: ignored, ...holderBase} = audit;
 const holderAudit = { ...holderBase, audit_id: auditId(6), results: holderRows, node_results: { [nodes[0]]: [] },
   node_results_omitted: 'see_results', identical_nodes: nodes,
   node_fingerprints: Object.fromEntries(nodes.map(node => [node, nodeFingerprint(holderRows)])) };
+const holderTargets = ['sample_db.sample_table', 'sample_db.sample_other', 'sample_db.sample_unknown'];
+const holderWithPolicy = { ...holderAudit, target_tables: holderTargets,
+  row_policy_status: { [holderTargets[0]]: 'present', [holderTargets[1]]: 'absent', [holderTargets[2]]: 'unknown' } };
+const holderWithoutPolicies = { ...holderWithPolicy,
+  row_policy_status: Object.fromEntries(holderTargets.map(table => [table, 'absent'])) };
 const rawFrameAudit = { ...audit, audit_id: auditId(3) };
 const overflowRows = rows.concat(rows);
 const rawOverflowAudit = { ...audit, audit_id: auditId(4), results: overflowRows,
@@ -99,6 +104,21 @@ const rowPolicyAudit = {
 const policyMetadata = { ...rowPolicyAudit, node_results: Object.fromEntries(nodes.map(node => [
   node, [{ node, ...rule, filter_summary: { kind: 'expression', columns: ['synthetic_seed'], same_on_all_nodes: true } }],
 ])) };
+const mixedTargets = ['sample_db.sample_table', 'sample_db.sample_missing', 'sample_db.sample_view',
+  'sample_db.sample_materialized'];
+const mixedFields = {
+  target_tables: mixedTargets, verdict: 'partially_not_found', missing_tables: [mixedTargets[1]],
+  tables: mixedTargets.map((name, index) => {
+    const objectType = ['table', null, 'view', 'materialized_view'][index];
+    const view = index >= 2;
+    return { database: 'sample_db', table: name.split('.')[1],
+      verdict: objectType === null ? 'not_found' : 'consistent',
+      ...(view ? { view_base_tables_checked: false } : {}),
+      nodes: Object.fromEntries(nodes.map(node => [node, { exists: objectType !== null,
+        object_type: objectType, rule_count: [1, null, 0, 0][index], distributed_target: null }])) };
+  }),
+};
+const mixedMetadata = { ...policyMetadata, ...mixedFields };
 let rowPolicyRequests = 0;
 const server = createServer((req, res) => {
   const chunks = [];
@@ -113,9 +133,24 @@ const server = createServer((req, res) => {
       else if (request.target_tables.includes('sample_db.too_large')) {
         body = { ...rowPolicyAudit, node_results: Object.fromEntries(nodes.map(node =>
           [node, [{ node, ...rule, select_filter: policyFilter.repeat(6000) }]])) };
-      } else body = req.url.endsWith('/inspect-ck-row-policies-by-table') ? policyMetadata : rowPolicyAudit;
+      } else {
+        body = req.url.endsWith('/inspect-ck-row-policies-by-table') ? policyMetadata : rowPolicyAudit;
+        if (request.target_tables.includes(mixedTargets[1])) body = { ...body, ...mixedFields };
+      }
+    } else if (request.target_tables) {
+      const projection = new URL(req.url, 'http://sample.invalid').searchParams;
+      assert.equal(projection.get('include_table_presence'), 'true');
+      assert.equal(projection.get('include_row_policy_status'), 'true');
+      if (request.target_tables.includes('sample_db.sample_reject')) {
+        body = { ...holderWithPolicy, row_policy_status: { ...holderWithPolicy.row_policy_status,
+          [holderTargets[0]]: { status: 'present', select_filter: policyFilter } } };
+      } else if (request.target_tables.length === 3 && request.target_tables.includes('sample_db.sample_plain')) {
+        const target_tables = request.target_tables;
+        body = { ...holderWithoutPolicies, target_tables,
+          row_policy_status: Object.fromEntries(target_tables.map(table => [table, 'absent'])) };
+      } else body = request.target_tables.length === 3 ? holderWithPolicy : holderAudit;
     } else {
-      body = request.target_tables ? holderAudit : payloads[request.target_roles[0]];
+      body = payloads[request.target_roles[0]];
     }
     assert(body);
     const text = raw(body);
@@ -211,6 +246,34 @@ try {
         assert.equal(JSON.parse(unsafe.result.content[0].text).verdict, 'inconclusive');
       } else {
         assert.deepEqual(publicResult, rowPolicyAudit);
+      }
+      const mixed = await policyCall(ROW_POLICY_AUDIT_TOOL, mixedTargets[0], allowed, { target_tables: mixedTargets });
+      const mixedResult = JSON.parse(mixed.result.content[0].text);
+      assert.deepEqual(mixedResult, mode === 'dual' ? mixedMetadata : { ...rowPolicyAudit, ...mixedFields });
+      if (mode === 'dual') {
+        assert(!JSON.stringify(mixed.result).includes(policyFilter));
+        const details = await policyCall(ROW_POLICY_DETAILS_TOOL, mixedTargets[0], allowed, { target_tables: mixedTargets });
+        assert.deepEqual(JSON.parse(details.result.content[0].text), { status: 'submitted' });
+        assert(!JSON.stringify(details.result.content).includes(policyFilter));
+        const card = details.result._meta.botmuxHostDelivery.markdown;
+        assert(card.includes('部分表不存在'));
+        assert(card.includes('底表的规则没有查'));
+        assert(card.includes(mixedTargets[1]));
+        assert(card.includes(policyFilter));
+      }
+      const holderCall = target_tables => policyCall('inspect_ck_subjects_by_table', target_tables[0], allowed, { target_tables });
+      const withPolicies = await holderCall(holderTargets);
+      assert.deepEqual(JSON.parse(withPolicies.result.content[0].text), holderWithPolicy);
+      const plainTargets = [holderTargets[0], holderTargets[1], 'sample_db.sample_plain'];
+      const withoutPolicies = await holderCall(plainTargets);
+      assert.deepEqual(JSON.parse(withoutPolicies.result.content[0].text), {
+        ...holderAudit, target_tables: plainTargets,
+        row_policy_status: Object.fromEntries(plainTargets.map(table => [table, 'absent'])),
+      });
+      if (mode === 'dual') {
+        const unsafeHolder = await holderCall(['sample_db.sample_table', 'sample_db.sample_other', 'sample_db.sample_reject']);
+        assert(!JSON.stringify(unsafeHolder.result).includes(policyFilter));
+        assert.notEqual(JSON.parse(unsafeHolder.result.content[0].text).status, 'success');
       }
       const requestsBeforeInvalid = rowPolicyRequests;
       const rejected = await policyCall(ROW_POLICY_AUDIT_TOOL, 'sample_db.sample_table', allowed, { sql: 'SELECT 1' });
