@@ -27,6 +27,7 @@ import { safeCompletenessFailure, normalizeResultRequirements, resultRequirement
 import { rowPolicyAuditMarkdown } from './row-policy-audit-delivery.js';
 import { rowPolicyMetadataReply } from './row-policy-audit-metadata.js';
 import { useProtectedHostDelivery, prepareHostResultDelivery } from './host-result-delivery.js';
+import { analysisProgramInput } from '../result-agent/program-runner.js';
 import { isBoundScheduleCaller } from './scheduled-caller.js';
 import { renderQueryContext } from '../result-agent/query-context.js';
 import { createInterface } from 'node:readline';
@@ -60,6 +61,20 @@ const directDeliveryQueues = new Map();
 let hostEnvCache;
 let packageVersionCache;
 const modelEgressContext = new AsyncLocalStorage();
+const programTools = new Set(['deliver_query_result_for_user', 'continue_query_result_for_user']);
+const programCapability = 'data_mcp_blind_program_v1';
+const programApp = () => hostOnlyConfigValue('DATA_MCP_ANALYSIS_PROGRAM_TEST_APP_ID');
+const programStatus = new Map();
+
+function programCallerKey(caller) {
+  return JSON.stringify([caller.requestLarkAppId, caller.requestUserUnionId]);
+}
+
+function admitsProgram(caller, modelMode) {
+  return modelMode === 'dual' && modelEgressContext.getStore()?.protected && caller.senderType === 'user'
+    && !caller.callerSource && !caller.taskId && /^cli_[a-z0-9]+$/.test(programApp() || '')
+    && caller.requestLarkAppId === programApp() && caller.hostCapabilities?.includes(programCapability);
+}
 
 function assertNoSensitiveProcessEnv(env = process.env) {
   if (hasSensitiveProcessEnv(env, SENSITIVE_PROCESS_ENV_KEYS)) {
@@ -119,7 +134,7 @@ function send(message) {
 function ok(id, result, auditId) {
   const context = modelEgressContext.getStore();
   const message = { jsonrpc: '2.0', id, result: context?.protected
-    ? receiptOnlyToolResult(context.name, result, context.caller) : result };
+    ? receiptOnlyToolResult(context.name, result, context.caller, context.program === true) : result };
   if (isAccessAuditTool(context?.name) || [ROW_POLICY_AUDIT_TOOL, ROW_POLICY_DETAILS_TOOL].includes(context?.name)) {
     process.stdout.write(serializeAccessAuditMessage(message, auditId));
     return;
@@ -726,6 +741,7 @@ async function runResultAgent(result, args, runtimeConfig, timeoutMs, modelCapac
     questionSuffix: resourceHint + checkpointHint,
     recoveryHint: toolPolicy?.blocked ? '\n\n宿主恢复约束：此前外部写入的副作用仍未确认。可信只读调用和本地分析/文件可继续。外部写入必须经过现有受控工具的身份、资源目标和意图核验；未知或已执行的同一请求不得重放。所需安全凭证或通道缺失则停止。不由模型换 ID 或清除旧未决。按本轮实际 ACK 报告完成或缺项，并单独保留旧外部操作未知；整体 degraded 不代表本轮所有产物失败。' : '',
     queryOrigin,
+    analysisProgram: turnContext?.programInput,
     numericVerification: quantitativePolicyEnabled({ protectedResult: turnContext?.protected, appId: turnContext?.appId, runtimeConfig }),
     trustedAppId: turnContext?.appId,
     trustedResourceUrls: registered?.url ? [registered.url] : [],
@@ -1103,7 +1119,8 @@ async function deliverQueryResult(caller, args, runtimeConfig) {
     deadlineMs: preparationDeadline,
     onTestExceptionUsed: hostname => resultStoreFor().auditModelEndpointException(hostname),
   }), { deadlineMs: preparationDeadline });
-  const capacityPreparation = typeof args.empty_result_reason === 'string' ? undefined : prepareCapacity();
+  const capacityPreparation = typeof args.empty_result_reason === 'string' || modelEgressContext.getStore()?.programInput
+    ? undefined : prepareCapacity();
   let result;
   try {
     result = await callDataMcpService('run', caller, args, runtimeConfig, store);
@@ -1166,7 +1183,8 @@ async function deliverQueryResult(caller, args, runtimeConfig) {
   let authored; let analysisOutcome; let externalUnresolved = false;
   try {
     const toolPolicy = store && identity ? resultExternalToolPolicy(store, identity, reservedRevision()) : undefined;
-    const modelCapacity = await (capacityPreparation || prepareCapacity()).finish();
+    const modelCapacity = modelEgressContext.getStore()?.programInput ? undefined
+      : await (capacityPreparation || prepareCapacity()).finish();
     authored = await runResultAgent(
       result,
       args,
@@ -1898,6 +1916,27 @@ async function handleToolCall(request) {
   }
 
   const name = request.params?.name;
+  if (programTools.has(name)) {
+    const args = argsFrom(request);
+    const context = modelEgressContext.getStore();
+    const key = programCallerKey(caller);
+    if (Object.hasOwn(args, 'analysis_program')) {
+      if (!admitsProgram(caller, modelMode)) {
+        ok(request.id, jsonTool({ status:'failed', error_code:'protected_analysis_program_unavailable' }));
+        return;
+      }
+      context.program = true;
+      programStatus.delete(key);
+      programStatus.set(key, caller.turnId);
+      if (programStatus.size > 128) programStatus.delete(programStatus.values().next().value);
+      try { context.programInput = analysisProgramInput(args.analysis_program); } catch {}
+      // Program source must never reach the query service, cache or inner prompt.
+      const { analysis_program: _discard, ...queryArgs } = args;
+      request = { ...request, params: { ...request.params, arguments: queryArgs } };
+    } else if (programStatus.get(key) !== caller.turnId) {
+      programStatus.delete(key);
+    }
+  }
   if (name === 'export_query_to_excel_file') {
     const args = argsFrom(request);
     const result = await prepareQueryExcelExport({ caller, args,
@@ -1928,6 +1967,10 @@ async function handleToolCall(request) {
     return;
   }
   if (name === 'get_query_delivery_status_for_user') {
+    if (caller.hostCapabilities?.includes(programCapability) || programStatus.has(programCallerKey(caller))) {
+      ok(request.id, jsonTool({status:'submitted'}));
+      return;
+    }
     if (modelMode !== 'dual' || Object.keys(argsFrom(request)).length) {
       ok(request.id, jsonTool(fixedFollowupResult('invalid_delivery_status_request')));
       return;
@@ -2177,6 +2220,17 @@ function toolSchemas() {
     default: false,
     description: 'Run separately on all configured nodes. The service determines availability and eligible queries. Pass the same value to validation and execution. Rows are appended with their source. LIMIT, sorting and aggregates apply per node.',
   };
+  const analysisProgramProperties = dataMcpModelMode() === 'dual' && /^cli_[a-z0-9]+$/.test(programApp() || '') ? {
+    analysis_program: {
+      type: 'object',
+      description: 'Optional Python for fixed, confirmed computations. Read input.json (manifest and rows), write Markdown to reply.md and put final XLSX, CSV, PNG or PDF files in outputs/. List required input columns when known. The user receives the result directly and the tool returns only submitted.',
+      properties: {
+        language: { type:'string', enum:['python'] },
+        source: { type:'string', minLength:1, maxLength:32768 },
+        required_columns: { type:'array', maxItems:128, items:{type:'string',minLength:1,maxLength:256} },
+      }, required:['language','source'], additionalProperties:false,
+    },
+  } : {};
   const tools = [
     {
       name: 'data_mcp_identity_probe',
@@ -2257,6 +2311,7 @@ function toolSchemas() {
         properties: {
           sql: { type: 'string' },
           result_requirements: resultRequirementsSchema,
+          ...analysisProgramProperties,
           analysis_detail: { type: 'string', enum: ['adaptive', 'brief'], default: 'adaptive',
             description: 'Use brief only when the user requests a concise answer: one direct answer plus material caveats; no repeated findings/sections or tables. Adaptive preserves full analysis structure. Does not change model thinking, output-token budget or requested files.' },
           all_nodes: allNodes,
@@ -2299,6 +2354,7 @@ function toolSchemas() {
       inputSchema: {
         type: 'object',
         properties: {
+          ...analysisProgramProperties,
           question: {
             type: 'string', minLength: 1, maxLength: 4000,
             description: 'Faithfully pass the user\'s follow-up task and requested depth for the existing caller-bound result. Do not replace it with a narrower statistics checklist or add unrequested restrictions. Preserve requested structure, emphasis and comparisons. Brief means concise wording, not a narrower analysis goal; this tool does not re-query data.',

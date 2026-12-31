@@ -168,7 +168,7 @@ for (const surface of ['cli', 'mcp', 'service', 'dashboard']) {
 // Ship only the result-task Python sources, never a task artifact or __pycache__.
 const outputPython = join(outputRoot, 'result-agent', 'python');
 mkdirSync(outputPython, { recursive: true });
-for (const file of ['dm_analysis.py', 'sitecustomize.py']) {
+for (const file of ['dm_analysis.py', 'sitecustomize.py', 'program_runner.py']) {
   cpSync(join(sourceRoot, 'result-agent', 'python', file), join(outputPython, file));
 }
 mkdirSync(join(outputRoot, 'result-agent', 'verification'), {recursive:true});

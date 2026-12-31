@@ -3,6 +3,7 @@ import { unlinkSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { runInternalResultAgent } from './runtime.js';
 import { disposeNativeResultTasks } from './native-cli.js';
+import { disposeAnalysisPrograms } from './program-runner.js';
 import { createEvaluationTrace } from './evaluation-trace.js';
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -14,9 +15,9 @@ process.on('message', message => {
 });
 let handled = false,finished=false,stagedFiles=[];
 const cleanupStaged=()=>{for(const item of stagedFiles)try{unlinkSync(item.path);}catch{}};
-process.stdout.on('error',()=>{disposeNativeResultTasks();cleanupStaged();process.exit(1);});
+process.stdout.on('error',()=>{disposeNativeResultTasks();disposeAnalysisPrograms();cleanupStaged();process.exit(1);});
 // Parent lifetime is a lease. An orphan must not keep data or model calls alive.
-if(process.channel)process.once('disconnect',()=>{if(!finished){disposeNativeResultTasks();cleanupStaged();process.exit(1);}});
+if(process.channel)process.once('disconnect',()=>{if(!finished){disposeNativeResultTasks();disposeAnalysisPrograms();cleanupStaged();process.exit(1);}});
 
 input.on('line', async line => {
   if (handled || !line.trim()) return;
@@ -39,6 +40,7 @@ input.on('line', async line => {
       trustedAppId: request.trustedAppId,
       trustedResourceUrls: request.trustedResourceUrls,
       modelCapacity:request.modelCapacity,
+      analysisProgram:request.analysisProgram,
       executeHostTool: request.hostToolAvailable && process.connected ? async invocation => {
         const id = String(pendingTools.size) + '-' + Math.random().toString(36).slice(2);
         return await new Promise(resolve => {

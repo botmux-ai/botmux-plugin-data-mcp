@@ -176,7 +176,7 @@ const DELIVERY_ADMISSION_TOOLS = new Set([
   'deliver_query_result_for_user', 'continue_query_result_for_user', 'get_query_delivery_status_for_user',
 ]);
 const DELIVERY_ADMISSION_CODES = new Set([
-  'protected_result_host_required', 'invalid_result_delivery_policy',
+  'protected_result_host_required', 'invalid_result_delivery_policy', 'protected_analysis_program_unavailable',
   'trusted_human_or_schedule_required', 'schedule_turn_identity_mismatch', 'schedule_turn_source_mismatch',
 ]);
 
@@ -307,7 +307,11 @@ export function receiptOnlyPayload(name, body, caller) {
   return result;
 }
 
-export function receiptOnlyToolResult(name, result, caller) {
+export function receiptOnlyToolResult(name, result, caller, program = false) {
+  if (program && DELIVERY_ADMISSION_TOOLS.has(name)) {
+    return { content:[{type:'text',text:'{"status":"submitted"}'}],
+      ...(result?._meta?.botmuxHostDelivery ? { _meta:{botmuxHostDelivery:result._meta.botmuxHostDelivery} } : {}) };
+  }
   if (CATALOG_TOOLS.has(name)) return result;
   let body;
   try { body = JSON.parse(result?.content?.[0]?.text); } catch { body = {}; }
