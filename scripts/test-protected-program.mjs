@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -35,6 +36,18 @@ async function waitFor(read) {
     await delay(20);
   }
   assert.fail('fixture condition was not observed');
+}
+
+function readProcessFixture(scratchRoot) {
+  const [task] = readdirSync(scratchRoot);
+  if (!task) return;
+  try { return JSON.parse(readFileSync(join(scratchRoot, task, 'output', 'process.json'), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
+}
+
+function assertRetired({ pid, group }) {
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.throws(() => process.kill(-group, 0), { code: 'ESRCH' });
 }
 
 test('unsupported hosts cannot launch a program', { skip: process.platform === 'darwin' }, async () => {
@@ -173,19 +186,83 @@ print("isolated")
   assert.equal(result.stdout, 'isolated\n');
 });
 
+test('macOS denies outbound network and connections to an unrelated local listener', macOnly, async t => {
+  const f = makeFixture(t);
+  let accepted = 0;
+  const listener = createServer(socket => {
+    accepted += 1;
+    socket.destroy();
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  f.put('main.py', `
+import errno
+import socket
+import sys
+
+def expect_policy_denial(kind, address):
+    with socket.socket(type=kind) as stream:
+        stream.settimeout(0.5)
+        try:
+            stream.connect(address)
+        except PermissionError as error:
+            assert error.errno in (errno.EACCES, errno.EPERM)
+        else:
+            raise AssertionError("outbound connection was allowed")
+
+expect_policy_denial(socket.SOCK_STREAM, ('127.0.0.1', int(sys.argv[1])))
+# TEST-NET address. UDP connect sets a destination without sending a payload.
+expect_policy_denial(socket.SOCK_DGRAM, ('192.0.2.1', 9))
+`);
+  const result = await f.run({ args: [String(listener.address().port)] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(accepted, 0);
+});
+
 test('cancellation and output bounds retire the process and discard its directory', macOnly, async t => {
   const f = makeFixture(t);
   f.put('main.py', 'import time; time.sleep(10)\n');
-  await assert.rejects(f.run({ deadlineMs: Date.now() + 500 }), { message: 'protected_program_timeout' });
   const controller = new AbortController();
   const abort = setTimeout(() => controller.abort(), 100);
   t.after(() => clearTimeout(abort));
   await assert.rejects(f.run({ signal: controller.signal }), { message: 'protected_program_cancelled' });
-  await assert.rejects(f.run({ memoryKiB: 1024 }), { message: 'protected_program_memory_limit' });
   f.put('main.py', 'print("s" * (256 * 1024))\n');
   await assert.rejects(f.run(), { message: 'protected_program_diagnostic_limit' });
   assert.deepEqual(readdirSync(f.scratchRoot), []);
 });
+
+for (const scenario of [
+  { gate: 'timeout', options: () => ({ deadlineMs: Date.now() + 3_500 }), args: ['wait'] },
+  { gate: 'memory_limit', options: () => ({ memoryKiB: 48 * 1024 }), args: ['allocate'] },
+]) {
+  test(`the ${scenario.gate} gate retires a started sandbox and its group`, macOnly, async t => {
+    const f = makeFixture(t);
+    f.put('main.py', `
+import json
+import os
+from pathlib import Path
+import sys
+import time
+Path(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'process.json').write_text(
+    json.dumps({'pid': os.getpid(), 'group': os.getpgrp()}))
+if sys.argv[1] == 'allocate':
+    time.sleep(0.3)
+    buffer = bytearray(64 * 1024 * 1024)
+    for index in range(0, len(buffer), 4096):
+        buffer[index] = 1
+time.sleep(10)
+`);
+    const [processInfo] = await Promise.all([
+      waitFor(() => readProcessFixture(f.scratchRoot)),
+      assert.rejects(f.run({ ...scenario.options(), args: scenario.args }), {
+        message: `protected_program_${scenario.gate}`,
+      }),
+    ]);
+    assertRetired(processInfo);
+    assert.deepEqual(readdirSync(f.scratchRoot), []);
+  });
+}
 
 test('the operating system terminates work when its CPU budget is exhausted', macOnly, async t => {
   const f = makeFixture(t);
@@ -202,7 +279,10 @@ from pathlib import Path
 import os
 output = Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"])
 (output / "real.txt").write_text("synthetic")
-(output / "alias.txt").symlink_to("real.txt")
+result = output / "alias.txt"
+result.write_text("synthetic output")
+result.unlink()
+result.symlink_to("real.txt")
 Path('closed').mkdir(mode=0)
 `);
   await assert.rejects(f.run({ outputNames: ['alias.txt'] }), { message: 'protected_program_invalid_output' });
@@ -211,13 +291,15 @@ Path('closed').mkdir(mode=0)
   assert.deepEqual(readdirSync(f.scratchRoot), []);
 });
 
-test('the supervisor retires the sandbox when the plugin process disappears', macOnly, async t => {
+test('the supervisor retires the sandbox in a separate group when the plugin group disappears', macOnly, async t => {
   const f = makeFixture(t);
   f.put('main.py', `
+import json
 import os
 from pathlib import Path
 import time
-Path(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'pid.txt').write_text(str(os.getpid()))
+Path(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'process.json').write_text(
+    json.dumps({'pid': os.getpid(), 'group': os.getpgrp()}))
 time.sleep(10)
 `);
   const module = new URL('../src/mcp/protected-program.js', import.meta.url).href;
@@ -230,15 +312,12 @@ time.sleep(10)
     await runProtectedProgram({ ...${input}, deadlineMs: Date.now() + 8_000 });`], { stdio: 'ignore', detached: true });
   const closed = once(parent, 'close');
   t.after(() => parent.kill('SIGKILL'));
-  const pid = await waitFor(() => {
-    const [task] = readdirSync(f.scratchRoot);
-    if (!task) return;
-    try { return Number(readFileSync(join(f.scratchRoot, task, 'output', 'pid.txt'), 'utf8')); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-  });
-  assert.doesNotThrow(() => process.kill(pid, 0));
+  const processInfo = await waitFor(() => readProcessFixture(f.scratchRoot));
+  assert.equal(processInfo.pid, processInfo.group);
+  assert.notEqual(processInfo.group, parent.pid);
+  assert.doesNotThrow(() => process.kill(-processInfo.group, 0));
   process.kill(-parent.pid, 'SIGKILL');
   await closed;
   await waitFor(() => readdirSync(f.scratchRoot).length === 0);
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assertRetired(processInfo);
 });
