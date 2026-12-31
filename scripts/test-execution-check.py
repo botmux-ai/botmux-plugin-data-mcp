@@ -185,7 +185,7 @@ class NumericExecutionCheck(unittest.TestCase):
 
     def test_incomplete_result_notice_survives_without_positive_footer(self):
         for detail in [{'truncated': True}, {'truncation_uncertain': True},
-                       {'user_limit_reached': True}, {'row_count': len(ROWS) + 1},
+                       {'row_count': len(ROWS) + 1},
                        {'rows_before_limit_at_least': len(ROWS) + 1}]:
             with self.subTest(detail=detail):
                 envelope = {**ENVELOPE, 'manifest': {**ENVELOPE['manifest'], **detail}}
@@ -194,6 +194,24 @@ class NumericExecutionCheck(unittest.TestCase):
                 self.assertEqual(result['status'], 'partial')
                 self.assertEqual(result['markdown'], '来源 2.14 元。\n\n结果不完整或完整性未确认，仅基于已返回行。')
                 self.assertNotIn('已核对', result['markdown'])
+
+    def test_explicit_limit_exact_result_is_neutral_and_evidence_of_more_rows_warns(self):
+        rows = ROWS[:4]
+        manifest = {'columns': ['amount'], 'row_count': 4, 'effective_limit': 4, 'user_limit_reached': True}
+        for before, expected_status, wording in [
+            (None, 'verified', '本次查询达到 SQL 设定的行数上限'),
+            (4, 'verified', '本次查询达到 SQL 设定的行数上限'),
+            (6, 'partial', '结果不完整或完整性未确认'),
+        ]:
+            with self.subTest(rows_before_limit_at_least=before):
+                env = {'rows': rows, 'manifest': {**manifest, 'rows_before_limit_at_least': before}}
+                result = check('来源 2.14 元。', envelope=env)
+                self.assertEqual(result['status'], expected_status)
+                self.assertIn(wording, result['markdown'])
+                self.assertEqual('结果不完整' in result['markdown'], before == 6)
+        for signal in ('truncated', 'truncation_uncertain'):
+            env = {'rows': rows, 'manifest': {**manifest, signal: True}}
+            self.assertIn('结果不完整', check('来源 2.14 元。', envelope=env)['markdown'])
 
     def test_integer_boundary_and_explicit_formats_stay_checked(self):
         for text in ['100', '-100', '1001', '99.0', '0,008', '8元', '8万', '8亿', '8K', '8M', '8%', '8％', '8e0', '$8', '¥8', '￥ 8', '€8', '£8', '8 $']:

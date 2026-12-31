@@ -67,12 +67,14 @@ def verify(request):
     if incomplete:
         errors.append({'kind': 'candidate', 'code': 'execution_evidence_incomplete'})
     manifest = envelope['manifest']
-    incomplete_source = any(manifest.get(k) is True for k in ('truncated', 'truncation_uncertain', 'user_limit_reached'))
+    incomplete_source = any(manifest.get(k) is True for k in ('truncated', 'truncation_uncertain'))
     incomplete_source |= type(manifest.get('row_count')) is int and manifest['row_count'] != len(envelope['rows'])
     incomplete_source |= type(manifest.get('rows_before_limit_at_least')) is int and manifest['rows_before_limit_at_least'] > len(envelope['rows'])
     notices = []
     if incomplete_source:
         notices.append('结果不完整或完整性未确认，仅基于已返回行。')
+    elif manifest.get('user_limit_reached') is True and not (manifest.get('limit_injected') or manifest.get('limit_capped')):
+        notices.append('本次查询达到 SQL 设定的行数上限，分析基于已返回记录。')
     parts = []
     checked = sources.checked - unmatched
     if unmatched:
