@@ -1,20 +1,22 @@
 import { prepareMessageCharts } from './message-charts.js';
 
 const CHART = /^ {0,3}(`{3,}|~{3,})[ \t]*(?:vega-lite|vegalite)[ \t]*\r?\n([\s\S]*?)\r?\n {0,3}\1[ \t]*$/gm;
-const PROTOCOL = /\b(?:lark|feishu|mailto|tel|sms|data|javascript|file):|\b[a-z][a-z\d+.-]*:(?=\/|[^\s.:\d])|\/\//giu;
-const HOST = /(?:[\p{L}\p{N}-]+\.)+\p{L}{2,63}(?=\b|\s|\/|:|[？?#，。]|$)|\b(?:\d{1,3}\.){3}\d{1,3}\b/giu;
+const PROTOCOL = /\b(?:https?|s?ftp|ftps|wss?|ssh|webcal|magnet|intent|lark|feishu|mailto|tel|sms|data|javascript|file)[:：]|\b[a-z][a-z\d+.-]*[:：](?=\/)|\/\//giu;
+const HOST = /(?:[\p{L}\p{N}-]+\.)+\p{L}{2,63}(?=\b|\s|\/|[:：？?#，。]|$)|\b(?:\d{1,3}\.){3}\d{1,3}\b/giu;
+const NUMBERED_HEADING = /^\d+\.\p{Script=Han}+$/u;
 
 export const programFilename = name => typeof name === 'string'
   && Buffer.byteLength(name) <= 180 && /^[\p{L}\p{N}][\p{L}\p{N} _-]*\.(?:xlsx|csv|png|pdf)$/u.test(name)
   && name === name.normalize('NFKC');
 
 function inert(text) {
-  return text.normalize('NFKC').replace(/\p{Cf}/gu, '')
+  return text.split('：').map(part => part.normalize('NFKC')).join('：').replace(/\p{Cf}/gu, '')
     .replace(/&(?:#[xX]?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g, token => '〔和〕' + token.slice(1))
     .replace(/@/g, '〔at〕').replace(/</g, '‹').replace(/>/g, '›')
     .replace(/\[/g, '〔').replace(/\]/g, '〕')
-    .replace(PROTOCOL, token => token.replace(/:/g, '〔冒号〕').replace(/\//g, '／ '))
-    .replace(HOST, hostname => hostname.replace(/\./g, '〔点〕'));
+    .replace(PROTOCOL, token => token.replace(/[:：]/g, '〔冒号〕').replace(/\//g, '／ '))
+    .replace(HOST, (hostname, at, normalized) => NUMBERED_HEADING.test(hostname)
+      && !/^(?:[/?#]|[:：]\d)/u.test(normalized.slice(at + hostname.length)) ? hostname : hostname.replace(/\./g, '〔点〕'));
 }
 
 function prose(text, links, images) {

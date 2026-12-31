@@ -1,4 +1,4 @@
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
   realpathSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
@@ -13,6 +13,8 @@ const runner = join(directory, 'program_runner.py');
 const MAX_CODE_BYTES = 32 * 1024;
 const PROGRAM_BUDGET_MS = 15000;
 const FALLBACK_RESERVE_MS = 45000;
+const MACOS_PROGRAM_RSS_LIMIT_KIB = 512 * 1024;
+const MACOS_PROGRAM_RSS_INTERVAL_MS = 50;
 const active = new Set();
 const fail = () => new Error('analysis_program_unavailable');
 
@@ -94,13 +96,34 @@ function runSandbox(launch, cwd, deadline) {
   if (deadline <= Date.now()) return Promise.reject(fail());
   return new Promise((resolve, reject) => {
     const child = spawn(launch.binary, launch.args, { cwd, env:launch.env, stdio:'ignore', detached:true });
-    const stop = () => { try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch {} };
+    let stopped = false, samplePending = false;
+    const stop = () => {
+      stopped = true;
+      try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch {}
+    };
     active.add(stop);
     const timer = setTimeout(stop, Math.max(1, deadline - Date.now()));
-    child.once('error', () => { clearTimeout(timer); active.delete(stop); reject(fail()); });
+    // Seatbelt denies process-fork and sandbox-exec replaces itself with the
+    // permitted Python binary. Sample that PID from the trusted parent.
+    const sampler = process.platform === 'darwin' && child.pid !== undefined ? setInterval(() => {
+      if (stopped || samplePending || child.exitCode !== null || child.signalCode !== null) return;
+      samplePending = true;
+      execFile('/bin/ps', ['-o', 'rss=', '-p', String(child.pid)], { timeout:500, maxBuffer:1024, env:{PATH:'/usr/bin:/bin',LANG:'C'} }, (error, stdout) => {
+        samplePending = false;
+        if (stopped || child.exitCode !== null || child.signalCode !== null) return;
+        const rss = stdout.trim();
+        if (error || !/^\d+$/u.test(rss) || Number(rss) > MACOS_PROGRAM_RSS_LIMIT_KIB) stop();
+      });
+    }, MACOS_PROGRAM_RSS_INTERVAL_MS) : undefined;
+    const cleanup = () => {
+      clearTimeout(timer);
+      clearInterval(sampler);
+      active.delete(stop);
+    };
+    child.once('error', () => { cleanup(); reject(fail()); });
     child.once('close', code => {
-      clearTimeout(timer); active.delete(stop);
-      return code === 0 && Date.now() < deadline ? resolve() : reject(fail());
+      cleanup();
+      return !stopped && code === 0 && Date.now() < deadline ? resolve() : reject(fail());
     });
   });
 }

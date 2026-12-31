@@ -480,8 +480,13 @@ export async function runInternalResultAgent(options) {
       programResult = await runAnalysisProgram({program:options.analysisProgram,envelope,pluginHome:options.pluginHome,
         python,deadlineMs,requestedOutputs:outputs,trustedResourceUrls:options.trustedResourceUrls});
       Object.assign(programResult.audit,completenessAudit);
-      if (envelope.manifest.truncated || envelope.manifest.truncation_uncertain || envelope.manifest.user_limit_reached) {
-        programResult.markdown = '查询结果受行数限制或完整性未确认。以下结论仅基于已返回数据。\n\n' + programResult.markdown;
+      const { manifest, rows } = envelope;
+      const incomplete = manifest.truncated || manifest.truncation_uncertain
+        || manifest.row_count !== rows.length || manifest.rows_before_limit_at_least > rows.length;
+      if (incomplete) {
+        programResult.markdown = '结果不完整或完整性未确认，仅基于已返回行。\n\n' + programResult.markdown;
+      } else if (manifest.user_limit_reached && !manifest.limit_injected && !manifest.limit_capped) {
+        programResult.markdown = '本次查询达到 SQL 设定的行数上限，分析基于已返回记录。\n\n' + programResult.markdown;
       }
       if (options.numericVerification) {
         const source = JSON.stringify(envelope);

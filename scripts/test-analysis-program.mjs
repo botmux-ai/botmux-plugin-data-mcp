@@ -29,6 +29,12 @@ const chart = '{"data":{"values":[{"label":"@synthetic"}]},"mark":"bar"}';
 assert(prepareProgramMarkdown('  ~~~ vega-lite\n'+chart+'\n  ~~~',[]).includes('〔at〕synthetic'));
 assert.throws(()=>prepareProgramMarkdown('  ~~~vega-lite\n'+chart, []), /analysis_program_output_invalid/);
 assert(text.endsWith('由程序计算，未经模型复核。'));
+for (const ordinary of ['1.渠道分析','1.渠道分析：下一节','TS：增长 5%','GMV:较上期下降']) {
+  assert(prepareProgramMarkdown(ordinary,[]).startsWith(ordinary));
+}
+for (const external of ['site.synthetic.invalid','lark：//fake','custom://example','1.渠道分析/path']) {
+  assert(!prepareProgramMarkdown(external,[]).includes(external));
+}
 for (const filename of ['www.synthetic.invalid.png','@示例.xlsx','路径:name.pdf','image.svg','report.html','a/x.pdf']) {
   assert(!programFilename(filename), filename);
 }
@@ -80,6 +86,9 @@ try {
       reply+'\nPath("outputs").rename("tmp/replaced")\nPath("outputs").symlink_to("tmp/replaced")',
     ]) await assert.rejects(run(source),/analysis_program_(?:unavailable|output_invalid)/);
     await assert.rejects(run(reply,{program:{required_columns:['absent']}}),/analysis_program_unavailable/);
+    if (process.platform === 'darwin') {
+      await assert.rejects(run('import time\npayload=bytearray(544 * 1024 * 1024)\nfor offset in range(0,len(payload),4096): payload[offset]=1\ntime.sleep(1)'+reply), /analysis_program_unavailable/);
+    }
     await assert.rejects(run('import time\ntime.sleep(30)', {deadlineMs:Date.now()+48200}),/analysis_program_unavailable/);
   }
   const analyzed = [];
@@ -118,6 +127,12 @@ try {
       const direct=await analyze({language:'python',source:reply}, {...original,truncated:true});
       assert.equal(analyzed.length,0);
       assert(direct.markdown.includes('完整性未确认'));
+      const bounded={...original,effective_limit:2,user_limit_reached:true};
+      const exact=await analyze({language:'python',source:reply}, {...bounded,rows_before_limit_at_least:2});
+      assert(exact.markdown.includes('达到 SQL 设定的行数上限'));
+      assert(!exact.markdown.includes('完整性未确认'));
+      const more=await analyze({language:'python',source:reply}, {...bounded,rows_before_limit_at_least:3});
+      assert(more.markdown.includes('完整性未确认'));
     }
     const errored=await analyze({language:'python',source:'from pathlib import Path\nPath("reply.md").write_text("PARTIAL_PROGRAM_CANARY")\nraise RuntimeError("PRIVATE_PROGRAM_ERROR")'});
     assert.equal(analyzed.length,1,'only one model attempt on program failure');
