@@ -142,24 +142,12 @@ class NumericExecutionCheck(unittest.TestCase):
             ('1240 元 → 1550 元，增加 310 元，增长 25.0%。', ['1240','1550']),
             ('样本 291 件、总数 970 件，占比 30.0%。', ['291','970']),
             ('0.32% → 0.35%，上升 0.03 个百分点。', ['0.32%','0.35%']),
-            ('| 基期 | 本期 | 差额 |\n| --- | --- | --- |\n| 1240 元 | 1550 元 | 310 元 |', ['1240','1550']),
+            ('| 基期 | 本期 | 差额 |\n| --- | --- | --- |\n| 1240 元 | 1550 元 | +310 元 |', ['1240','1550']),
+            ('先看 1550 元和 1240 元，减少 310 元，下降 20.0%。', ['1240','1550']),
         ]
         for body, observed in cases:
             with self.subTest(body=body):
                 self.assertEqual(check(body, observed)['markdown'], body)
-
-    def test_arithmetic_uses_table_order_for_signed_difference(self):
-        previous, current = 46 * 40, 46 * 30
-        difference = current - previous
-        observed = [str(previous), str(current)]
-        row = (
-            '| 上期 | 本期 | 差额 |\n| --- | --- | --- |\n'
-            f'| {previous} 元 | {current} 元 | {{difference}} 元 |'
-        )
-        correct = row.format(difference=f'{difference:+d}')
-        wrong = row.format(difference=f'{-difference:+d}')
-        self.assertEqual(check(correct, observed)['markdown'], correct)
-        self.assertIn(f'{-difference:+d} 元（未核对）', check(wrong, observed)['markdown'])
 
     def test_arithmetic_keeps_wrong_unsupported_and_out_of_scope_values_marked(self):
         cases = [
@@ -173,6 +161,7 @@ class NumericExecutionCheck(unittest.TestCase):
             ('750 笔与 300 笔，前者是后者的 2.5 倍。', ['750','300'], '2.5'),
             ('| 数量 | 差额 |\n| --- | --- |\n| 1240 元 | — |\n| 1550 元 | 310 元 |', ['1240','1550'], '310 元'),
             ('第201行有 1440 元，差额 1239 元。', ['201','1440'], '1239 元'),
+            ('| 基期 | 本期 | 差额 |\n| --- | --- | --- |\n| 1240 元 | 1550 元 | -310 元 |', ['1240','1550'], '-310 元'),
         ]
         for body, observed, marked in cases:
             with self.subTest(body=body):
@@ -189,10 +178,12 @@ class NumericExecutionCheck(unittest.TestCase):
                 self.assertIn('120 元（未核对）', check(body, observed)['markdown'])
 
     def test_arithmetic_reuses_proof_without_chaining(self):
-        body = '1240 元 → 1550 元，增加 310 元，另有 930 元。再说明差额为 310 元，另称减少 310 元。'
+        body = '先看 1240 元与 1550 元，增加 310 元，另有 930 元。再说明差额为 310 元，另称减少 310 元。'
         result = check(body, ['1240','1550'])
         self.assertIn('增加 310 元，另有 930 元（未核对）', result['markdown'])
         self.assertIn('再说明差额为 310 元，另称减少 310 元（未核对）。', result['markdown'])
+        body = '1240 元与 1550 元，差额 310 元。另称减少 310 元。'
+        self.assertIn('另称减少 310 元（未核对）。', check(body, ['1240','1550'])['markdown'])
 
     def test_local_arithmetic_has_an_input_cap(self):
         values = [1590 + 17 * i for i in range(15)]

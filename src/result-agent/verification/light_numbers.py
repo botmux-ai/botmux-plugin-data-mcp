@@ -131,61 +131,53 @@ def adjacent_direction(text, match):
         return 0  # No negative-magnitude match from a negated decrease.
     return -1 if direction['verb'] in NEGATIVE_VERBS else 1
 
-def computed_description(text, match):
-    """Explicit numeric counts/comparisons, without interpreting business claims."""
-    before = text[max(0, match.start()-48):match.start()]
-    after = text[match.end():match.end()+64]
-    before = re.sub(r'[*_`]', '', before)
-    after = re.sub(r'^[*_`]+', '', after)
-    # Display ranks and reporting windows stay metadata, not measured counts.
-    if re.search(r'(?:Top|前|第)[ \t]*$', before, re.I): return False
-    if re.match(r'[ \t]*(?:天|日)', after) and (
-        re.search(r'(?:最近|近|过去|未来|前|后)[ \t]*$', before)
-        or re.match(r'[ \t]*(?:天|日)(?:内|前|后|范围)', after)
-    ): return False
-    return bool(re.search(r'(?:最高|最低|最大|最小|超过|高于|低于|多于|少于|领先|落后|反超|[\u4e00-\u9fff]{1,12}数)(?:值|为|是|达到|约|了|：|:|[ \t]){0,8}$', before))
+SENTENCE_END = re.compile(r'[。！？；!?;\n]|\.(?![0-9])')
 
 
-CLAUSE_END = re.compile(r'[。！？；!?;\n]|\.(?![0-9])')
-
-
-def arithmetic_value(match, direction, unit):
+def arithmetic_value(text, match, direction, currency):
     raw = match['value'].translate(DISPLAY_SIGNS).replace(',', '')
     shown = numeric(raw)
     if shown is None or direction == 0: return None
-    sign = raw[0] if raw[0] in '+-' else ''
-    if direction and sign and sign != ('-' if direction < 0 else '+'): return None
-    if direction == -1 and not sign: shown = shown.copy_negate()
-    scale = displayed_scales((match['suffix'] or '').strip())[0]
-    return shown, scale, unit, direction is not None or bool(sign)
+    explicit_sign = raw[0] in '+-'
+    if direction and explicit_sign and shown.is_signed() != (direction < 0): return None
+    if direction == -1 and not explicit_sign: shown = shown.copy_negate()
+    suffix = (match['suffix'] or '').strip()
+    tail = re.match(r'[ \t*_\x60]*([\u4e00-\u9fff]+)', text[match.end():match.end() + 24])
+    unit = ('%' if suffix in PERCENT else 'pp' if suffix.lower() in PERCENTAGE_POINT
+            else currency or ('元' if suffix.endswith('元') else tail[1] if tail else ''))
+    return shown, displayed_scales(suffix)[0], unit, direction is not None or explicit_sign
 
 
-def derives(target, scope):
-    """Check difference, share or change rate using only directly verified operands."""
-    if not 2 <= len(scope) <= 14: return False
+def derived(target, known):
+    """Check local arithmetic. For signed changes, the earlier operand is the baseline."""
+    if not 2 <= len(known) <= 14: return False
     shown, scale, unit, signed = target
     places = max(0, -shown.as_tuple().exponent)
     with localcontext() as ctx:
-        ctx.prec = max(80, max(len(item[1][0].as_tuple().digits) for item in scope) * 2 + places + 32)
-        for left, (a, a_scale, a_unit, _) in scope:
-            for right, (b, b_scale, b_unit, _) in scope:
-                if left is right or a_unit != b_unit: continue
-                # Signed changes read the earlier number as the baseline.
-                if signed and left.start() < right.start(): continue
-                a_value, b_value = a * a_scale, b * b_scale
-                if a_value == b_value: continue
+        ctx.prec = max(80, max(len(value.as_tuple().digits) for value, *_ in known) * 2 + places + 32)
+        for i, (new, new_scale, new_unit, _) in enumerate(known):
+            for j, (old, old_scale, old_unit, _) in enumerate(known):
+                if i == j or signed and i < j or (new_unit == '%') != (old_unit == '%'): continue
+                after, before = new * new_scale, old * old_scale
+                if after == before: continue
                 if unit == '%':
-                    if not b_value: continue
-                    ratio = a_value / b_value
+                    if not before: continue
+                    ratio = after / before
                     results = (ratio - 1,) if signed else (ratio, ratio - 1)
-                elif a_unit == ('%' if unit == 'pp' else unit):
-                    results = (a_value - b_value,)
+                elif (new_unit == '%') == (unit == 'pp') and (not new_unit or not old_unit or new_unit == old_unit):
+                    results = (after - before,)
                 else:
                     continue
-                if any((not signed or result.is_signed() == shown.is_signed())
-                       and rounded(result, places, scale) == shown for result in results):
-                    return True
+                for result in results:
+                    value = rounded(result, places, scale)
+                    if signed and result.is_signed() != shown.is_signed(): continue
+                    if value == shown or not signed and value.copy_abs() == shown: return True
     return False
+
+
+def proof_key(quantity):
+    shown, scale, unit, signed = quantity
+    return shown, shown.as_tuple().exponent, shown.is_signed(), scale, unit, signed
 
 
 def mark_unmatched(text, sources, resources=()):
@@ -201,16 +193,15 @@ def mark_unmatched(text, sources, resources=()):
             start = at + len(resource)
     ends = []
     length_change = 0
-    boundaries = [stop.end() for stop in CLAUSE_END.finditer(text)]
-    pending, operands = {}, {}
+    boundaries = [stop.end() for stop in SENTENCE_END.finditer(text)]
+    known, pending = {}, {}
 
     def check(match):
         direction = adjacent_direction(text, match)
-        computed = direction is not None or computed_description(text, match)
-        if any(match.start() < end and match.end() > start for start, end in resource_spans): return
+        if any(match.start() < end and match.end() > start for start, end in resource_spans): return None
         for meta in protected:
             if match.start() < meta.end() and match.end() > meta.start():
-                if not computed or not re.fullmatch(r'[0-9]+[ \t]*(?:天|日)', meta[0]): return
+                if direction is None or not re.fullmatch(r'[0-9]+[ \t]*(?:天|日)', meta[0]): return None
         # Small unformatted integers commonly describe list sizes/ranks. Keep
         # currency, scale, percentage, decimal and grouped formats in scope.
         before, after = match.start() - 1, match.end()
@@ -220,36 +211,34 @@ def mark_unmatched(text, sources, resources=()):
                          and unicodedata.category(text[i]) == 'Sc'), '')
         if not currency and not (match['suffix'] or '').strip() and re.fullmatch(r'[+-]?[0-9]+', match['value'].translate(DISPLAY_SIGNS)):
             value = numeric(match['value'])
-            if not computed and value is not None and abs(value) < 100: return
+            if direction is None and value is not None and abs(value) < 100: return None
         sources.checked += 1
-        suffix = (match['suffix'] or '').strip()
-        trailing = re.match(r'[\u4e00-\u9fff]+', text[after:after + 24])
-        unit = ('%' if suffix in PERCENT else 'pp' if suffix.lower() in PERCENTAGE_POINT
-                else currency or ('元' if suffix.endswith('元') else trailing[0] if trailing else ''))
-        quantity = arithmetic_value(match, direction, unit)
         clause = bisect_right(boundaries, match.start())
+        quantity = arithmetic_value(text, match, direction, currency)
         if sources.matches(match, direction):
+            # An unsigned magnitude may match negative evidence for display, but
+            # arithmetic needs evidence for the sign it actually uses.
             if quantity is not None and (direction is not None or sources.matches(match, 1)):
-                operands.setdefault(clause, []).append((match, quantity))
+                known.setdefault(clause, []).append(quantity)
         else:
-            pending[match.start()] = (currency, quantity, clause)
+            pending[match.start()] = currency, quantity, clause
 
     for match in NUMBER.finditer(text):
         check(match)
 
-    def key(quantity):
-        shown, scale, unit, _ = quantity
-        return shown, shown.as_tuple().exponent, shown.is_signed(), scale, unit
-
-    passed = {key(quantity) for _, quantity, clause in pending.values()
-              if quantity is not None and derives(quantity, operands.get(clause, ()))}
+    proved = set()
+    for _, quantity, clause in pending.values():
+        if quantity is None or not derived(quantity, known.get(clause, ())): continue
+        proved.add(proof_key(quantity))
+        shown, scale, unit, signed = quantity
+        if signed:
+            proved.add(proof_key((shown.copy_abs(), scale, unit, False)))
 
     def replace(match):
         nonlocal length_change
-        position = match.start()
-        if position not in pending: return match[0]
-        currency, quantity, _ = pending[position]
-        if quantity is not None and key(quantity) in passed: return match[0]
+        if match.start() not in pending: return match[0]
+        currency, quantity, _ = pending[match.start()]
+        if quantity is not None and proof_key(quantity) in proved: return match[0]
         length_change += len(UNMATCHED_MARK)
         ends.append(match.end() + length_change)
         suffix = (match['suffix'] or '').strip()
