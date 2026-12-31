@@ -176,7 +176,7 @@ const DELIVERY_ADMISSION_TOOLS = new Set([
   'deliver_query_result_for_user', 'continue_query_result_for_user', 'get_query_delivery_status_for_user',
 ]);
 const DELIVERY_ADMISSION_CODES = new Set([
-  'protected_result_host_required', 'invalid_result_delivery_policy', 'protected_analysis_program_unavailable',
+  'protected_result_host_required', 'invalid_result_delivery_policy', 'protected_analysis_program_unavailable', 'invalid_analysis_program',
   'trusted_human_or_schedule_required', 'schedule_turn_identity_mismatch', 'schedule_turn_source_mismatch',
 ]);
 

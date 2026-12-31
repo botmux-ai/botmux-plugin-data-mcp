@@ -1,5 +1,5 @@
 import { rmSync } from 'node:fs';
-import { runAnalysisProgram } from './program-runner.js';
+import { programFailureAudit, runAnalysisProgram } from './program-runner.js';
 import { sealQuantitativeResult, verifyQuantitativeCandidate } from './quantitative-verification.js';
 import { querySourceFields } from './query-source.js';
 import { deactivateUntrustedUrls } from './reply-tolerance.js';
@@ -472,7 +472,10 @@ export async function runInternalResultAgent(options) {
   try{completenessAudit=checkResultRequirements(options.result,envelope,options.resultRequirements);}
   catch(error){throw attachAudit(error,{schemaVersion:1,promptTemplateVersion:PROMPT_TEMPLATE_VERSION,...error.resultAgentAudit});}
   envelope.manifest.control_columns=options.resultRequirements?[options.resultRequirements.expected_row_count_column]:[];
+  let analysisProgramAudit;
   if (options.analysisProgram) {
+    const startedAt = performance.now();
+    const elapsed = () => Math.round(performance.now() - startedAt);
     const deadlineMs = options.deadlineMs ?? Date.now()+RESULT_WORKER_TIMEOUT_MS-500;
     const python = options.runtimeConfig.value('DATA_MCP_RESULT_CLI_PYTHON') || 'python3';
     let programResult;
@@ -499,8 +502,10 @@ export async function runInternalResultAgent(options) {
       if (options.parentPid && (process.ppid !== options.parentPid || !process.connected)) {
         throw new Error('result_agent_parent_disconnected');
       }
+      programResult.audit.analysisProgramAudit = { reason: 'succeeded', elapsedMs: elapsed(), exitCode: 0 };
       return programResult;
-    } catch {
+    } catch (error) {
+      analysisProgramAudit = programFailureAudit(error, elapsed());
       for (const file of programResult?.files || []) {
         try { rmSync(file.path); } catch {}
       }
@@ -509,9 +514,15 @@ export async function runInternalResultAgent(options) {
       options = fallbackOptions;
     }
   }
-  const config={...modelConfig(options.runtimeConfig),pluginHome:options.pluginHome,parentPid:options.parentPid,deadlineMs:Number.isFinite(options.deadlineMs)?options.deadlineMs:Date.now()+RESULT_WORKER_TIMEOUT_MS-500};
+  let config;
+  try { config={...modelConfig(options.runtimeConfig),pluginHome:options.pluginHome,parentPid:options.parentPid,deadlineMs:Number.isFinite(options.deadlineMs)?options.deadlineMs:Date.now()+RESULT_WORKER_TIMEOUT_MS-500}; }
+  catch (error) {
+    if (!analysisProgramAudit) throw error;
+    throw attachAudit(error, { ...error.resultAgentAudit, analysisProgramAudit });
+  }
     const nativeAudit={schemaVersion:1,...completenessAudit,executionStrategy:'direct',inputRowCount:envelope.rows.length,tokenBudgetStatus:'unavailable',
       modelId:config.model,promptTemplateVersion:'result-agent-native-cli-v1',inputEncoding:'protected-file-v1'};
+    if (analysisProgramAudit) nativeAudit.analysisProgramAudit = analysisProgramAudit;
     if(!config.tokenizeEndpoint)throw attachAudit(new Error('result_agent_token_budget_unavailable'),{...nativeAudit,tokenBudgetStatus:'unavailable'});
     const budgetMemo=createTokenBudgetMemo({ ensureTime:()=>requireTime(config), measure:async body=>{
       const counted=await postModelAttempt({...config,endpoint:config.tokenizeEndpoint,requestTimeoutMs:Math.min(config.requestTimeoutMs,30000)},body,options.runtimeConfig,options.onTestExceptionUsed,'tokenize');

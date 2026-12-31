@@ -6,9 +6,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { analysisProgramInput, runAnalysisProgram } from '../src/result-agent/program-runner.js';
+import { analysisProgramInput, programFailureAudit, runAnalysisProgram } from '../src/result-agent/program-runner.js';
 import { prepareProgramMarkdown, programFilename } from '../src/result-agent/program-markdown.js';
 import { receiptOnlyToolResult } from '../src/mcp/receipt-only-egress.js';
+import { ResultStore } from '../src/mcp/result-store.js';
 import { runInternalResultAgent } from '../src/result-agent/runtime.js';
 import { installFakeNativeCli } from './test-native-fixture.mjs';
 import { canonicalContext } from './test-result-context-fixture.mjs';
@@ -87,9 +88,22 @@ try {
     ]) await assert.rejects(run(source),/analysis_program_(?:unavailable|output_invalid)/);
     await assert.rejects(run(reply,{program:{required_columns:['absent']}}),/analysis_program_unavailable/);
     if (process.platform === 'darwin') {
-      await assert.rejects(run('import time\npayload=bytearray(544 * 1024 * 1024)\nfor offset in range(0,len(payload),4096): payload[offset]=1\ntime.sleep(1)'+reply), /analysis_program_unavailable/);
+      const fillMemory = [
+        'import os,time', 'block=1024*1024', 'payload=bytearray(600*block)',
+        'for offset in range(0,len(payload),block): payload[offset:offset+block]=os.urandom(block)',
+        'time.sleep(1)',
+      ].join('\n');
+      await assert.rejects(run(fillMemory+reply), error => {
+        assert.equal(error.message,'analysis_program_unavailable');
+        assert.equal(programFailureAudit(error,0).reason,'memory_limit');
+        return true;
+      });
     }
-    await assert.rejects(run('import time\ntime.sleep(30)', {deadlineMs:Date.now()+48200}),/analysis_program_unavailable/);
+    await assert.rejects(run('import time\ntime.sleep(20)', {deadlineMs:Date.now()+48200}), error => {
+      assert.equal(error.message,'analysis_program_unavailable');
+      assert.deepEqual(programFailureAudit(error,3200),{reason:'timeout',elapsedMs:3200});
+      return true;
+    });
   }
   const analyzed = [];
   const model = createHttpServer(async (request, response) => {
@@ -127,6 +141,8 @@ try {
       const direct=await analyze({language:'python',source:reply}, {...original,truncated:true});
       assert.equal(analyzed.length,0);
       assert(direct.markdown.includes('完整性未确认'));
+      assert.equal(direct.audit.analysisProgramAudit.reason,'succeeded');
+      assert.equal(direct.audit.analysisProgramAudit.exitCode,0);
       const bounded={...original,effective_limit:2,user_limit_reached:true};
       const exact=await analyze({language:'python',source:reply}, {...bounded,rows_before_limit_at_least:2});
       assert(exact.markdown.includes('达到 SQL 设定的行数上限'));
@@ -140,6 +156,23 @@ try {
     assert.equal(analyzed[0].user_request.trim(),question);
     assert.doesNotMatch(analyzed[0].prompt,/PARTIAL_PROGRAM_CANARY|PRIVATE_PROGRAM_ERROR|RuntimeError/);
     assert.equal(errored.files.length,0);
+    const audit = errored.audit.analysisProgramAudit;
+    if (shouldRun) assert.equal(audit.reason,'process_exit');
+    else assert(['process_exit','unavailable'].includes(audit.reason));
+    assert(Number.isSafeInteger(audit.elapsedMs) && audit.elapsedMs >= 0);
+    if (audit.reason === 'process_exit') assert(audit.exitCode > 0);
+    const identity = {appId:'cli_synthetic',unionId:'on_synthetic',sessionId:'synthetic-program'};
+    const store = new ResultStore({pluginHome,secret:'synthetic-program-fixture-key-'.repeat(2)});
+    store.audit(identity,'om_synthetic_program',question,1,'result_agent_succeeded',Date.now(),
+      {analysisProgramAudit:{...audit,rawError:'PRIVATE_PROGRAM_ERROR'}});
+    const auditLine = readFileSync(store.auditPath,'utf8');
+    assert.doesNotMatch(auditLine,/PRIVATE_PROGRAM_ERROR|PARTIAL_PROGRAM_CANARY/);
+    assert.deepEqual(JSON.parse(auditLine).analysis_program,{
+      reason:audit.reason,elapsed_ms:audit.elapsedMs,...(audit.exitCode !== undefined ? {exit_code:audit.exitCode} : {}),
+    });
+    assert.deepEqual(receiptOnlyToolResult('deliver_query_result_for_user',
+      {content:[{type:'text',text:JSON.stringify(errored.audit)}]},{},true),
+    {content:[{type:'text',text:'{"status":"submitted"}'}]});
     const ordinary=await analyze();
     assert.equal(analyzed.length,2);
     assert.equal(errored.markdown,ordinary.markdown);

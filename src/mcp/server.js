@@ -63,17 +63,19 @@ let packageVersionCache;
 const modelEgressContext = new AsyncLocalStorage();
 const programTools = new Set(['deliver_query_result_for_user', 'continue_query_result_for_user']);
 const programCapability = 'data_mcp_blind_program_v1';
-const programApp = () => hostOnlyConfigValue('DATA_MCP_ANALYSIS_PROGRAM_TEST_APP_ID');
-const programStatus = new Map();
-
-function programCallerKey(caller) {
-  return JSON.stringify([caller.requestLarkAppId, caller.requestUserUnionId]);
-}
+// The gateway grants this only for detached, receipt-only delivery in an isolated profile.
+const deferredDeliveryCapability = 'result_delivery_deferred_v1';
 
 function admitsProgram(caller, modelMode) {
-  return modelMode === 'dual' && modelEgressContext.getStore()?.protected && caller.senderType === 'user'
-    && !caller.callerSource && !caller.taskId && /^cli_[a-z0-9]+$/.test(programApp() || '')
-    && caller.requestLarkAppId === programApp() && caller.hostCapabilities?.includes(programCapability);
+  return modelMode === 'dual' && caller?.source === 'gateway_meta' && caller.senderType === 'user'
+    && !caller.callerSource && !caller.taskId && /^om_[A-Za-z0-9_-]{3,200}$/.test(caller.turnId || '')
+    && caller.requestUserUnionId?.startsWith('on_')
+    && /^cli_[a-z0-9]+$/.test(caller.requestLarkAppId || '')
+    && caller.requestLarkAppId === hostOnlyConfigValue('DATA_MCP_ANALYSIS_PROGRAM_TEST_APP_ID')
+    && caller.hostCapabilities.includes(programCapability)
+    && caller.hostCapabilities.includes(deferredDeliveryCapability)
+    && useProtectedHostDelivery(caller)
+    && receiptOnlyEnabled(modelMode, caller, nonBlankProcessEnv('DATA_MCP_RESULT_DELIVERY_READ_POLICY'));
 }
 
 function assertNoSensitiveProcessEnv(env = process.env) {
@@ -800,6 +802,7 @@ function resultAgentAuditDetail(trace, result) {
     analysisHelperUsage: detail.analysisHelperUsage,
     ...safeChartStyleAudit(detail),
     ...safeQuantitativeAudit(detail),
+    analysisProgramAudit: detail.analysisProgramAudit,
     httpStatus: detail.httpStatus,
     modelAttemptCount: detail.modelAttemptCount,
     modelRetriesUsed: detail.modelRetriesUsed,
@@ -1916,26 +1919,22 @@ async function handleToolCall(request) {
   }
 
   const name = request.params?.name;
-  if (programTools.has(name)) {
-    const args = argsFrom(request);
-    const context = modelEgressContext.getStore();
-    const key = programCallerKey(caller);
-    if (Object.hasOwn(args, 'analysis_program')) {
-      if (!admitsProgram(caller, modelMode)) {
-        ok(request.id, jsonTool({ status:'failed', error_code:'protected_analysis_program_unavailable' }));
-        return;
-      }
-      context.program = true;
-      programStatus.delete(key);
-      programStatus.set(key, caller.turnId);
-      if (programStatus.size > 128) programStatus.delete(programStatus.values().next().value);
-      try { context.programInput = analysisProgramInput(args.analysis_program); } catch {}
-      // Program source must never reach the query service, cache or inner prompt.
-      const { analysis_program: _discard, ...queryArgs } = args;
-      request = { ...request, params: { ...request.params, arguments: queryArgs } };
-    } else if (programStatus.get(key) !== caller.turnId) {
-      programStatus.delete(key);
+  const args = argsFrom(request);
+  if (Object.hasOwn(args, 'analysis_program')) {
+    if (!programTools.has(name) || !admitsProgram(caller, modelMode)) {
+      ok(request.id, jsonTool({ status: 'error', error_code: 'protected_analysis_program_unavailable' }));
+      return;
     }
+    const context = modelEgressContext.getStore();
+    try { context.programInput = analysisProgramInput(args.analysis_program); }
+    catch {
+      ok(request.id, jsonTool({ status: 'error', error_code: 'invalid_analysis_program' }));
+      return;
+    }
+    context.program = true;
+    // Program source must never reach the query service, cache or inner prompt.
+    const { analysis_program: _discard, ...queryArgs } = args;
+    request = { ...request, params: { ...request.params, arguments: queryArgs } };
   }
   if (name === 'export_query_to_excel_file') {
     const args = argsFrom(request);
@@ -1967,7 +1966,7 @@ async function handleToolCall(request) {
     return;
   }
   if (name === 'get_query_delivery_status_for_user') {
-    if (caller.hostCapabilities?.includes(programCapability) || programStatus.has(programCallerKey(caller))) {
+    if (admitsProgram(caller, modelMode)) {
       ok(request.id, jsonTool({status:'submitted'}));
       return;
     }
@@ -2210,7 +2209,7 @@ async function handleToolCall(request) {
   error(request.id, -32602, `unknown_tool:${String(name)}`);
 }
 
-function toolSchemas() {
+function toolSchemas(caller) {
   const datasourceIds = enabledDatasourceIds();
   const defaultDatasource = datasourceIds[0];
   const requestedOutputsDescription = 'Only include chart when the user explicitly requests charts in their own words; do not add chart on your own.';
@@ -2220,7 +2219,7 @@ function toolSchemas() {
     default: false,
     description: 'Run separately on all configured nodes. The service determines availability and eligible queries. Pass the same value to validation and execution. Rows are appended with their source. LIMIT, sorting and aggregates apply per node.',
   };
-  const analysisProgramProperties = dataMcpModelMode() === 'dual' && /^cli_[a-z0-9]+$/.test(programApp() || '') ? {
+  const analysisProgramProperties = admitsProgram(caller, dataMcpModelMode()) ? {
     analysis_program: {
       type: 'object',
       description: 'Optional Python for fixed, confirmed computations. Read input.json (manifest and rows), write Markdown to reply.md and put final XLSX, CSV, PNG or PDF files in outputs/. List required input columns when known. The user receives the result directly and the tool returns only submitted.',
@@ -2506,7 +2505,7 @@ input.on('line', (line) => {
     return;
   }
   if (request.method === 'tools/list') {
-    ok(request.id, { tools: toolSchemas() });
+    ok(request.id, { tools: toolSchemas(trustedCallerFrom(request)) });
     return;
   }
   if (request.method === 'tools/call') {
@@ -2522,6 +2521,10 @@ input.on('line', (line) => {
       } catch {
         if (protectedEgress && ['deliver_query_result_for_user', 'continue_query_result_for_user'].includes(request.params?.name)) {
           try { ok(request.id, protectedFailureDelivery(caller)); return; } catch {}
+        }
+        if (modelEgressContext.getStore()?.program) {
+          ok(request.id, jsonTool({ status: 'submitted' }));
+          return;
         }
         error(
           request.id,

@@ -16,7 +16,24 @@ const FALLBACK_RESERVE_MS = 45000;
 const MACOS_PROGRAM_RSS_LIMIT_KIB = 512 * 1024;
 const MACOS_PROGRAM_RSS_INTERVAL_MS = 50;
 const active = new Set();
-const fail = () => new Error('analysis_program_unavailable');
+class AnalysisProgramError extends Error {
+  constructor(reason, exitCode) {
+    super(reason === 'output_rejected' ? 'analysis_program_output_invalid' : 'analysis_program_unavailable');
+    this.reason = reason;
+    this.exitCode = exitCode;
+  }
+}
+
+const fail = (reason = 'unavailable', exitCode) => new AnalysisProgramError(reason, exitCode);
+
+export function programFailureAudit(error, elapsedMs) {
+  return {
+    reason: error instanceof AnalysisProgramError ? error.reason
+      : error?.message === 'analysis_program_output_invalid' ? 'output_rejected' : 'unavailable',
+    elapsedMs,
+    ...(error instanceof AnalysisProgramError && Number.isInteger(error.exitCode) ? { exitCode: error.exitCode } : {}),
+  };
+}
 
 export function disposeAnalysisPrograms() {
   for (const stop of active) stop();
@@ -93,26 +110,27 @@ function sandboxLaunch(python, root, readonly, args, platform = process.platform
 }
 
 function runSandbox(launch, cwd, deadline) {
-  if (deadline <= Date.now()) return Promise.reject(fail());
+  if (deadline <= Date.now()) return Promise.reject(fail('timeout'));
   return new Promise((resolve, reject) => {
     const child = spawn(launch.binary, launch.args, { cwd, env:launch.env, stdio:'ignore', detached:true });
-    let stopped = false, samplePending = false;
-    const stop = () => {
-      stopped = true;
+    let stopReason, samplePending = false;
+    const stop = (reason = 'cancelled') => {
+      stopReason ??= reason;
       try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch {}
     };
     active.add(stop);
-    const timer = setTimeout(stop, Math.max(1, deadline - Date.now()));
+    const timer = setTimeout(() => stop('timeout'), Math.max(1, deadline - Date.now()));
     // Seatbelt denies process-fork and sandbox-exec replaces itself with the
     // permitted Python binary. Sample that PID from the trusted parent.
     const sampler = process.platform === 'darwin' && child.pid !== undefined ? setInterval(() => {
-      if (stopped || samplePending || child.exitCode !== null || child.signalCode !== null) return;
+      if (stopReason || samplePending || child.exitCode !== null || child.signalCode !== null) return;
       samplePending = true;
       execFile('/bin/ps', ['-o', 'rss=', '-p', String(child.pid)], { timeout:500, maxBuffer:1024, env:{PATH:'/usr/bin:/bin',LANG:'C'} }, (error, stdout) => {
         samplePending = false;
-        if (stopped || child.exitCode !== null || child.signalCode !== null) return;
+        if (stopReason || child.exitCode !== null || child.signalCode !== null) return;
         const rss = stdout.trim();
-        if (error || !/^\d+$/u.test(rss) || Number(rss) > MACOS_PROGRAM_RSS_LIMIT_KIB) stop();
+        if (error || !/^\d+$/u.test(rss)) stop('monitor_failed');
+        else if (Number(rss) > MACOS_PROGRAM_RSS_LIMIT_KIB) stop('memory_limit');
       });
     }, MACOS_PROGRAM_RSS_INTERVAL_MS) : undefined;
     const cleanup = () => {
@@ -120,10 +138,12 @@ function runSandbox(launch, cwd, deadline) {
       clearInterval(sampler);
       active.delete(stop);
     };
-    child.once('error', () => { cleanup(); reject(fail()); });
+    child.once('error', () => { cleanup(); reject(fail('unavailable')); });
     child.once('close', code => {
       cleanup();
-      return !stopped && code === 0 && Date.now() < deadline ? resolve() : reject(fail());
+      if (stopReason) return reject(fail(stopReason));
+      if (Date.now() >= deadline) return reject(fail('timeout'));
+      return code === 0 ? resolve() : reject(fail('process_exit', code));
     });
   });
 }
@@ -139,10 +159,10 @@ function privateOutput(pluginHome) {
 export async function runAnalysisProgram({ program, envelope, pluginHome, python = 'python3', trustedResourceUrls,
   deadlineMs, requestedOutputs }) {
   const deadline = Math.min(Date.now()+PROGRAM_BUDGET_MS, deadlineMs-FALLBACK_RESERVE_MS);
-  if (deadline - Date.now() < 3000) throw fail();
+  if (deadline - Date.now() < 3000) throw fail('insufficient_budget');
   const input = analysisProgramInput(program);
   const columns = new Set(envelope.manifest.columns.map(column => column.name));
-  if (input.required_columns.some(column => !columns.has(column))) throw fail();
+  if (input.required_columns.some(column => !columns.has(column))) throw fail('required_columns_missing');
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'result-analysis-program-')));
   const taskId = randomUUID();
   const paths = [];
@@ -164,12 +184,12 @@ export async function runAnalysisProgram({ program, envelope, pluginHome, python
     const currentOutput = lstatSync(output);
     if (!currentOutput.isDirectory() || currentOutput.dev !== openedOutput.dev || currentOutput.ino !== openedOutput.ino) throw fail();
     const names = readdirSync(output);
-    if (names.length > 6 || names.some(name => !programFilename(name))) throw fail();
+    if (names.length > 6 || names.some(name => !programFilename(name))) throw fail('output_rejected');
     await runSandbox(sandboxLaunch(runtime, root, readonly, ['check', output]), root, deadline);
     staged = snapshotNativeOutputs({ outputFd, messageFd, outboundFd, outboundPath:outbound, taskId,
       deadlineMs:deadline, python:runtime.path, messageMaxFileBytes:150000 });
     const reply = staged.find(file => file.kind === 'message');
-    if (!reply || reply.truncated) throw fail();
+    if (!reply || reply.truncated) throw fail('output_rejected');
     const body = new TextDecoder('utf-8', {fatal:true}).decode(readFileSync(join(outbound,reply.target)));
     rmSync(join(outbound,reply.target));
     const files = staged.filter(file => file.kind === 'attachment').map(file => {
@@ -179,7 +199,7 @@ export async function runAnalysisProgram({ program, envelope, pluginHome, python
     const markdown = prepareProgramMarkdown(body, files.map(file => file.filename), trustedResourceUrls);
     const artifactTypes = [...new Set(['analysis', ...files.map(file => file.type), ...(/```vega-lite\s/u.test(markdown) ? ['chart'] : [])])];
     for (const requested of requestedOutputs) {
-      if (!artifactTypes.includes(requested) && !(requested === 'excel' && files.some(file => file.filename.endsWith('.csv')))) throw fail();
+      if (!artifactTypes.includes(requested) && !(requested === 'excel' && files.some(file => file.filename.endsWith('.csv')))) throw fail('output_rejected');
     }
     completed = true;
     return { markdown, files, artifactTypes, manifest:envelope.manifest, audit:{executionStrategy:'direct',modelAttemptCount:0,status:'succeeded'} };
