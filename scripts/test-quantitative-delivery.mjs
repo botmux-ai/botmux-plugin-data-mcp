@@ -63,6 +63,17 @@ for(const newline of ['\n','\r\n']){
  const fenced=['```markdown',table,'```'].join(newline);
  assert.equal(separateTableNotes(fenced),fenced);
 }
+for (const [header, divider, body, expectedDivider] of [
+ ['a | b | c', '--- | ---', '1 | 2 | 3', '--- | --- | ---'],
+ ['a | b | c', '| :--- | ---:', '1 | 2 | 3', '| :--- | ---: | ---'],
+ ['| a | b | c |', '---: | :--- |', '| 1 | 2 | 3 |', '---: | :--- | --- |'],
+ ['a | b | c', '--- | :--- | :---: | ---:', '1 | 2 | 3', '--- | :--- | :---:'],
+]) {
+ const input = [header, divider, body].join('\n');
+ const expected = [header, expectedDivider, body].join('\n');
+ assert.equal(separateTableNotes(input), expected);
+ assert.equal(separateTableNotes(expected), expected);
+}
 const escaped='| 合成甲 \\| 合成乙 | 值 |\n| :---: |';
 assert.equal(separateTableNotes(escaped),'| 合成甲 \\| 合成乙 | 值 |\n| :---: | --- |');
 const plugin=dirname(dirname(fileURLToPath(import.meta.url)));

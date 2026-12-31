@@ -16,12 +16,16 @@ function tableCells(line) {
 
 function repairTableDivider(header, divider) {
   if (!header?.includes('|') || !divider.includes('|') || /^ {4}|^\t/u.test(header)
-    || /^ {4}|^\t/u.test(divider)) return divider;
+    || /^ {4}|^\t/u.test(divider)) return undefined;
   const width = tableCells(header).length;
   const cells = tableCells(divider);
-  if (!width || !cells.length || cells.length === width || !cells.every(cell => alignmentCell.test(cell.trim()))) return divider;
+  if (!width || !cells.length || !cells.every(cell => alignmentCell.test(cell.trim()))) return undefined;
+  if (cells.length === width) return divider;
   const alignment = Array.from({ length: width }, (_, i) => cells[i]?.trim() || '---');
-  return divider.match(/^ */u)[0] + '| ' + alignment.join(' | ') + ' |';
+  const trimmed = divider.trim();
+  const leadingPipe = trimmed.startsWith('|') ? '| ' : '';
+  const trailingPipe = trimmed.endsWith('|') ? ' |' : '';
+  return divider.match(/^ */u)[0] + leadingPipe + alignment.join(' | ') + trailingPipe;
 }
 
 // Keep Markdown structure intact while normalizing the table separator and note boundaries.
@@ -39,11 +43,13 @@ export function separateTableNotes(markdown) {
     }
     const opening = /^ {0,3}(`{3,}|~{3,})/u.exec(content);
     if (opening) fence = new RegExp(`^ {0,3}${opening[1][0]}{${opening[1].length},}[ \\t]*$`, 'u');
-    const divider = fence ? content : repairTableDivider(previousContent, content);
-    if (previousTable && content.trim() && !divider.startsWith('|')) result.push(previousEnding);
-    result.push(divider + line.slice(content.length));
-    previousTable = !fence && divider.startsWith('|');
-    previousContent = !fence && divider.includes('|') && !tableCells(divider).every(cell => alignmentCell.test(cell.trim())) ? content : undefined;
+    const divider = fence ? undefined : repairTableDivider(previousContent, content);
+    if (previousTable && content.trim() && divider === undefined && !content.startsWith('|')) result.push(previousEnding);
+    result.push((divider ?? content) + line.slice(content.length));
+    // An optional leading pipe on the divider does not set the style of its rows.
+    if (divider === undefined) previousTable = !fence && content.startsWith('|');
+    previousContent = !fence && divider === undefined && content.includes('|')
+      && !tableCells(content).every(cell => alignmentCell.test(cell.trim())) ? content : undefined;
     previousEnding = line.endsWith('\r\n') ? '\r\n' : '\n';
   }
   return result.join('');
