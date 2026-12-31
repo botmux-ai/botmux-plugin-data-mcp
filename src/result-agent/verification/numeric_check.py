@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import sys
-from light_numbers import CHART, NUMBER, UNMATCHED_MARK, NumericSources, ResultCounts, mark_unmatched, numeric
+from light_numbers import CHART, UNMATCHED_MARK, NumericSources, mark_unmatched
 
 POLICY = 'numeric-source-v3'
 
@@ -48,25 +48,6 @@ def source_table(envelope):
     return '分析未能完成；以下仅展示本次查询已返回的数据。\n\n' + '\n'.join(lines)
 
 
-def numbered_recheck_values(outputs):
-    values, seen = {}, set()
-    for output in outputs:
-        if not isinstance(output, str): continue
-        for line in output.splitlines():
-            match = re.fullmatch(r'[ \t]*([1-9]|[12][0-9]|3[0-2])[ \t]*:[ \t]*(.*)', line)
-            if not match: continue
-            issue_id = int(match[1])
-            if issue_id in seen:
-                values.pop(issue_id, None)
-                continue
-            seen.add(issue_id)
-            text = match[2].strip()
-            value = NUMBER.fullmatch(text) if len(text) <= 128 else None
-            if value and not value['suffix'] and (number := numeric(text.replace(',', ''))) is not None:
-                values[issue_id] = number
-    return values
-
-
 def verify(request):
     envelope, text = request['envelope'], request['candidate']
     if not isinstance(text, str):
@@ -76,15 +57,11 @@ def verify(request):
     source_count = len(sources.values)
     for output in request.get('execution_outputs', []):
         sources.add_output(output)
-    repair_outputs = request.get('repair_outputs', [])
-    repair = numbered_recheck_values(repair_outputs)
     fallback = not text.strip()
     if fallback:
         text = source_table(envelope)
     has_chart = CHART.search(text) is not None
-    counts = ResultCounts(envelope)
-    text, marker_ends, details, initially_unmatched = mark_unmatched(
-        text, sources, request.get('resource_urls', []), repair, counts)
+    text, marker_ends = mark_unmatched(text, sources, request.get('resource_urls', []))
     unmatched = len(marker_ends)
     errors = [{'kind': 'narrative', 'code': 'unbound_quantitative_text'}] if unmatched else []
     if fallback: errors.append({'kind': 'candidate', 'code': 'no_deliverable_content'})
@@ -98,8 +75,7 @@ def verify(request):
     notices = []
     if incomplete_source:
         notices.append('结果不完整或完整性未确认，仅基于已返回行。')
-    # Rechecking prose cannot validate a chart that was unchecked in the first draft.
-    checked = sources.checked - initially_unmatched
+    checked = sources.checked - unmatched
     if not checked and (has_chart or request.get('raster_chart') is True):
         notices.append('图片数据未经程序核对。' if request.get('raster_chart') is True else '图表数据未经程序核对。')
 
@@ -112,16 +88,12 @@ def verify(request):
     if input_cut and output_cut:
         final_body, _ = truncate(text, 50000 - len(footer(unmatched)))
     visible = sum(end <= len(final_body) for end in marker_ends)
-    details = [detail for detail, end in zip(details, marker_ends) if end <= len(final_body)] if not repair_outputs else []
     text = final_body + (TRUNCATED if input_cut or output_cut else '') + footer(visible)
-    kinds = (['source'] if source_count or counts.used else []) + (['execution'] if request.get('execution_outputs') or repair else [])
-    # Record the numbered evidence separately from the pool used for first-pass matching.
-    audited_values = sources.values.union(repair.values()) if repair else sources.values
-    digest = hashlib.sha256('\n'.join(str(v) for v in sorted(audited_values)).encode()).hexdigest()
+    kinds = (['source'] if source_count else []) + (['execution'] if request.get('execution_outputs') else [])
+    digest = hashlib.sha256('\n'.join(str(v) for v in sorted(sources.values)).encode()).hexdigest()
     return {'policy': POLICY, 'status': 'partial' if errors or incomplete_source else 'verified' if sources.checked else 'not_applicable',
-            'markdown': text, 'checked_count': sources.checked - unmatched, 'unmatched_count': unmatched, 'unmatched_types': sources.unmatched_types, 'unmatched_details': details, 'errors': errors,
-            'truncated': input_cut or output_cut,
-            'source_audit': {'kinds': kinds, 'count': len(audited_values), 'hash': digest}}
+            'markdown': text, 'checked_count': sources.checked - unmatched, 'unmatched_count': unmatched, 'unmatched_types': sources.unmatched_types, 'errors': errors,
+            'source_audit': {'kinds': kinds, 'count': len(sources.values), 'hash': digest}}
 
 
 if __name__ == '__main__':

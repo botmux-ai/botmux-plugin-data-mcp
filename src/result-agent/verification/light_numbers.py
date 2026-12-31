@@ -5,7 +5,6 @@ presence, never proof of its label, unit, date, scope or interpretation.
 """
 from bisect import bisect_left
 import decimal
-import math
 import re
 import unicodedata
 from decimal import Decimal, localcontext
@@ -135,89 +134,8 @@ def adjacent_direction(text, match):
     return -1 if direction['verb'] in NEGATIVE_VERBS else 1
 
 
-def computed_description(text, match):
-    """Explicit numeric counts/comparisons, without interpreting business claims."""
-    before = text[max(0, match.start()-48):match.start()]
-    after = text[match.end():match.end()+64]
-    before = re.sub(r'[*_`]', '', before)
-    after = re.sub(r'^[*_`]+', '', after)
-    # Display ranks and reporting windows stay metadata, not measured counts.
-    if re.search(r'(?:Top|前|第)[ \t]*$', before, re.I): return False
-    if re.match(r'[ \t]*(?:天|日)', after) and (
-        re.search(r'(?:最近|近|过去|未来|前|后)[ \t]*$', before)
-        or re.match(r'[ \t]*(?:天|日)(?:内|前|后|范围)', after)
-    ): return False
-    return bool(re.match(r'[ \t]*(?:个|工作日|交易日|自然日|天|日|次|笔|单|人|户|家|名|位|项|条|组|种|类|件|行)', after)
-                or re.search(r'(?:最高|最低|最大|最小|超过|高于|低于|多于|少于|领先|落后|反超|[\u4e00-\u9fff]{1,12}数)(?:值|为|是|达到|约|了|：|:|[ \t]){0,8}$', before))
 
-
-COUNT_BOUNDARY = r'(?=$|[ \t，。！？；、：,:.;!?）)\r\n])'
-ROW_COUNT_UNIT = re.compile(r'(?:条[ \t]*记录|行[ \t]*(?:结果|记录|明细|数据)|行' + COUNT_BOUNDARY + ')')
-GROUP_COUNT_UNIT = re.compile(r'个[ \t]*(?:分组(?!字段|维度|键|条件)|组' + COUNT_BOUNDARY + ')')
-COUNT_QUALIFIER = re.compile(r'(?:第|前|top|至少|至多|超过|少于|多于|新增|减少|删除|排除|缺失|跳过)[ \t]*$', re.I)
-TEXT_DIMENSION = re.compile(r'\b(?:string|text|varchar|char|fixedstring|enum[0-9]*)\b', re.I)
-
-
-class ResultCounts:
-    """Structural counts of the supplied rows, separate from numeric value evidence."""
-
-    def __init__(self, envelope):
-        self.rows = envelope['rows']
-        self.manifest = envelope['manifest']
-        self.partial = (self.manifest.get('truncated') is True or self.manifest.get('truncation_uncertain') is True
-                        or self.manifest.get('row_count', len(self.rows)) != len(self.rows)
-                        or (type(self.manifest.get('rows_before_limit_at_least')) is int
-                            and self.manifest['rows_before_limit_at_least'] > len(self.rows)))
-        self.groups = None
-        self.used = False
-
-    def group_counts(self):
-        columns = {column['name']: column for column in self.manifest.get('columns', [])
-                   if isinstance(column, dict) and isinstance(column.get('name'), str)}
-        groupings = (self.manifest.get('context') or {}).get('grouping_columns', [])
-        grouped = {name.rsplit('.', 1)[-1].strip('`"') for name in groupings}
-        dimensions = grouped if groupings else {name for name, col in columns.items()
-                                                 if TEXT_DIMENSION.search(str(col.get('type', '')))}
-        counts = {}
-        for name in dimensions:
-            values = set()
-            for row in self.rows:
-                value = row.get(name)
-                if (not isinstance(value, (str, int, float, bool))
-                        or isinstance(value, float) and not math.isfinite(value)
-                        or not groupings and (not isinstance(value, str) or not value.strip()
-                                              or NUMBER.fullmatch(value.strip()))):
-                    break
-                values.add((type(value), value))
-            else:
-                if values:
-                    counts[name] = len(values)
-                    continue
-            counts[name] = None
-        return counts
-
-    def matches(self, text, match):
-        token = match['value']
-        if match['suffix'] or not re.fullmatch(r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)', token): return False
-        after = text[match.end():match.end() + 64].lstrip(' \t*_`')
-        row_unit = ROW_COUNT_UNIT.match(after)
-        if not row_unit and (self.partial or not GROUP_COUNT_UNIT.match(after)): return False
-        before = re.split(r'[。！？；\n|]', text[max(0, match.start() - 64):match.start()])[-1]
-        before = re.sub(r'[*_`]', '', before)
-        if COUNT_QUALIFIER.search(before): return False
-        number = numeric(token.replace(',', ''))
-        if row_unit:
-            scoped = re.search(r'(?:返回|查询结果|本次结果)[^\n，。；,;]*$', before) or re.match(r'行[ \t]*结果', after)
-            return (not self.partial or scoped) and number == len(self.rows)
-        if self.groups is None: self.groups = self.group_counts()
-        named = {size for name, size in self.groups.items()
-                 if re.search(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])', before)}
-        return (named or set(self.groups.values())) == {number}
-
-
-
-ARITHMETIC_UNIT = re.compile(r'(?:条[ \t]*记录|个[ \t]*分组|个[ \t]*组|工作日|交易日|自然日|小时|分钟|户|笔|单|行|天|日|家|人|个|条|次|倍)')
-
+OPAQUE_UNIT = re.compile(r'[\u4e00-\u9fff]+')
 
 def arithmetic_quantity(text, match, direction, currency):
     if direction == 0: return None
@@ -228,48 +146,43 @@ def arithmetic_quantity(text, match, direction, currency):
     if direction and sign and sign != ('-' if direction < 0 else '+'): return None
     if direction == -1 and not sign: display = display.copy_negate()
     suffix = (match['suffix'] or '').strip()
-    trailing = ARITHMETIC_UNIT.match(text[match.end():match.end() + 24].lstrip(' \t*_`'))
+    trailing = OPAQUE_UNIT.match(text[match.end():match.end() + 24].lstrip(' \t*_`'))
     tail = trailing[0].replace(' ', '').replace('\t', '') if trailing else ''
     scale = displayed_scales(suffix)[0]
-    kind = 'number'
     if suffix in PERCENT:
-        kind, unit, display_unit = 'percent', 'percent', '%'
+        unit = display_unit = '%'
     elif suffix.lower() in PERCENTAGE_POINT:
-        kind, unit, display_unit = 'points', 'points', 'pp'
-    elif tail == '倍' and not suffix and not currency:
-        kind, unit, display_unit = 'times', 'times', '倍'
+        unit = display_unit = 'pp'
     else:
         unit = currency or ('元' if suffix.endswith('元') else tail)
         display_unit = suffix or unit
         if suffix and unit and not suffix.endswith(unit): display_unit += unit
     factor = Fraction(scale)
     return Quantity(Fraction(display) * factor, Fraction(10) ** display.as_tuple().exponent * factor,
-                    kind, unit, display_unit, sign, direction)
+                    unit, display_unit, sign, direction)
 
 
-def mark_unmatched(text, sources, resources=(), repair=None, counts=None):
-    """Mark only the unmatched token and keep an internal, bounded repair list."""
+def mark_unmatched(text, sources, resources=()):
+    """Annotate unmatched display numbers in place."""
     # Dates and protocol references are metadata. Resource strings have already
     # passed the caller's URL allowlist and must not be rewritten bytewise.
-    protected = [(m.start(), m.end(), m[0]) for m in DATE_OR_REFERENCE.finditer(text)]
+    protected = list(DATE_OR_REFERENCE.finditer(text))
     resource_spans = [match.span() for rule in (LINK, CHART) for match in rule.finditer(text)]
     for resource in resources:
         start = 0
         while resource and (at := text.find(resource, start)) >= 0:
             resource_spans.append((at, at + len(resource)))
             start = at + len(resource)
-    ends, details = [], []
-    issue_index = 0
+    ends = []
     length_change = 0
     pending, operands, targets = {}, {}, {}
 
     def check(match):
         direction = adjacent_direction(text, match)
-        computed = direction is not None or computed_description(text, match)
         if any(match.start() < end and match.end() > start for start, end in resource_spans): return
-        for start, end, value in protected:
-            if match.start() < end and match.end() > start:
-                if not computed or not re.fullmatch(r'[0-9]+[ \t]*(?:天|日)', value): return
+        for meta in protected:
+            if match.start() < meta.end() and match.end() > meta.start():
+                if direction is None or not re.fullmatch(r'[0-9]+[ \t]*(?:天|日)', meta[0]): return
         # Small unformatted integers commonly describe list sizes/ranks. Keep
         # currency, scale, percentage, decimal and grouped formats in scope.
         before, after = match.start() - 1, match.end()
@@ -279,16 +192,12 @@ def mark_unmatched(text, sources, resources=(), repair=None, counts=None):
                          and unicodedata.category(text[i]) == 'Sc'), '')
         if not currency and not (match['suffix'] or '').strip() and re.fullmatch(r'[+-]?[0-9]+', match['value'].translate(DISPLAY_SIGNS)):
             value = numeric(match['value'])
-            if not computed and value is not None and abs(value) < 100: return
+            if direction is None and value is not None and abs(value) < 100: return
         sources.checked += 1
         position = match.start()
         quantity = arithmetic_quantity(text, match, direction, currency)
         if sources.matches(match, direction):
-            if quantity is not None: operands[position] = quantity
-            return
-        if counts is not None and not currency and direction is None and counts.matches(text, match):
-            counts.used = True
-            if quantity is not None: operands[position] = quantity
+            if quantity is not None: operands[position] = (match.end(), quantity)
             return
         pending[position] = currency
         if quantity is not None: targets[position] = quantity
@@ -298,26 +207,12 @@ def mark_unmatched(text, sources, resources=(), repair=None, counts=None):
     derived = derived_positions(text, operands, targets) if operands and targets else set()
 
     def replace(match):
-        nonlocal issue_index, length_change
+        nonlocal length_change
         position = match.start()
         if position not in pending or position in derived: return match[0]
         currency = pending[position]
-        issue_index += 1
-        recomputed = repair.get(issue_index) if repair else None
-        if recomputed is not None:
-            displayed = numeric(match['value'].replace(',', ''))
-            if displayed is not None:
-                result = rounded(recomputed, -displayed.as_tuple().exponent, Decimal(1))
-                if result == displayed and result.is_signed() == displayed.is_signed():
-                    return match[0]
         length_change += len(UNMATCHED_MARK)
         ends.append(match.end() + length_change)
-        if issue_index <= 32:
-            left = max((text.rfind(stop, max(0, match.start() - 160), match.start()) for stop in '。！？；\n|'))
-            right = min((at for stop in '。！？；\n|' if (at := text.find(stop, match.end(), match.end() + 160)) >= 0),
-                        default=match.end() + 160)
-            snippet_start = max(left + 1, match.start() - 160)
-            details.append({'id': issue_index, 'number': match[0][:128], 'context': text[snippet_start:min(right, snippet_start + 384)]})
         suffix = (match['suffix'] or '').strip()
         if suffix in PERCENT or suffix.lower() in PERCENTAGE_POINT: kind = 'percentage'
         elif currency or suffix.endswith('元') or (suffix in ('万', '亿') and not re.match(r'[ \t]*[笔单人户]', text[match.end():])): kind = 'amount'
@@ -325,4 +220,4 @@ def mark_unmatched(text, sources, resources=(), repair=None, counts=None):
         else: kind = 'other'
         sources.unmatched_types[kind] += 1
         return match[0] + UNMATCHED_MARK
-    return NUMBER.sub(replace, text), ends, details, issue_index
+    return NUMBER.sub(replace, text), ends

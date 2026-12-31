@@ -1,5 +1,4 @@
 import { runResultAgent } from '../../src/mcp/run-result-agent.js';
-import { safeQuantitativeAudit } from '../../src/result-agent/quantitative-audit.js';
 import { safeEvaluationTrace } from '../../src/result-agent/evaluation-trace.js';
 import { grade, summarize } from './grade.mjs';
 import { standardCases } from './cases.mjs';
@@ -21,7 +20,6 @@ export async function evaluate({runtimeConfig,pluginHome,run=runResultAgent,read
   }catch(e){error=e;}
   const audit=authored?.audit||error?.resultAgentAudit||{};
   const trace=safeEvaluationTrace(audit.evaluationTrace);
-  const numericRepair=safeQuantitativeAudit(audit).numericRepair;
   // Persist before recording completion; storage failure must leave this attempt resumable.
   const outputFile=await retainOutput(test,repeat,{available:!!authored,markdown:authored?.markdown||'',workbooks:books,trace});
   const failedOrRetriedScripts=trace?.events.filter(event=>event.tool==='execute_script'
@@ -29,7 +27,7 @@ export async function evaluate({runtimeConfig,pluginHome,run=runResultAgent,read
   const usage=audit.analysisHelperUsage;
   const integer=value=>Number.isSafeInteger(value)&&value>=0?value:null;
   const helperCallCount=usage?.status==='available'?Object.values(usage.functions||{}).filter(n=>Number.isSafeInteger(n)&&n>=0).reduce((a,b)=>a+b,0):null;
-  const record={helperCallCount,failedOrRetriedScripts,...(numericRepair ? {numericRepair} : {}),scriptTracePartial:trace?.coverage!=='complete',outputFile:outputFile??null,caseId:test.id,category:test.category,repeat,succeeded:!!authored,elapsedMs:Math.max(0,now()-started),
+  const record={helperCallCount,failedOrRetriedScripts,scriptTracePartial:trace?.coverage!=='complete',outputFile:outputFile??null,caseId:test.id,category:test.category,repeat,succeeded:!!authored,elapsedMs:Math.max(0,now()-started),
    responseModel:typeof audit.responseModel==='string'&&/^[A-Za-z0-9_.:/-]{1,200}$/.test(audit.responseModel)?audit.responseModel:null,
    modelRounds:integer(audit.modelAttemptCount),scriptRuns:integer(audit.nativeCommandCount),omittedNumbers:integer(audit.numericUnmatchedCount ?? audit.numericOmittedCount),
    helperUsed:Object.values(usage?.functions||{}).some(n=>n>0)?true:usage?.status==='available'?false:null,

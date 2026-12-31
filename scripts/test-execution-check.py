@@ -1,5 +1,4 @@
 import json
-import random
 import sys
 import unittest
 from decimal import Decimal
@@ -138,141 +137,45 @@ class NumericExecutionCheck(unittest.TestCase):
             self.assertEqual(check(body, [str(-points / 100)])['unmatched_count'], 1)
             self.assertEqual(check(f'占比 {points}%。', [str(points)])['unmatched_count'], 1)
 
-    def test_hourly_recheck_does_not_replace_correct_count_with_total(self):
-        # Same synthetic hourly fixture as the standard evaluation, derived independently.
-        hours = [0, 1, 3, 4, 6, 7]
-        counts = [110 + 23 * i for i in range(len(hours))]
-        envelope = {'manifest': {'columns': ['count']}, 'rows': [{'count': n} for n in counts]}
-        period_count, total = max(hours) + 1, sum(counts)
-        body = f'总计来自 {period_count} 个补零后小时的数量之和。'
-        result = check(body, envelope=envelope, repair_outputs=[f'1: {total}\n{period_count}'])
-        self.assertEqual(result['unmatched_count'], 1)
-        self.assertIn(f'{period_count}（未核对） 个', result['markdown'])
-        self.assertNotIn(f'{total} 个', result['markdown'])
-
-    def test_recheck_uses_only_the_matching_issue_id(self):
-        groups, amount = 3 ** 3, 31 * 7
-        body = f'共 {groups} 组，合计 {amount} 元。'
-        swapped = check(body, repair_outputs=[f'1: {amount}\n2: {groups}'])
-        self.assertEqual(swapped['unmatched_count'], 2)
-        self.assertEqual(swapped['markdown'], check(body)['markdown'])
-        one = check(body, repair_outputs=[f'2: {amount}\n{groups}'])
-        self.assertEqual(one['unmatched_count'], 1)
-        self.assertIn(f'共 {groups}（未核对） 组，合计 {amount} 元。', one['markdown'])
-        self.assertEqual(check(body, repair_outputs=[f'2: {amount}\n1: {groups}'])['markdown'], body)
-
-    def test_recheck_keeps_display_precision_unit_and_sign(self):
-        body = '下降 3.00 个百分点，差额 −4.00 元。'
-        verified = check(body, repair_outputs=['1: 3.004\n2: -4.001'])
-        self.assertEqual(verified['markdown'], body)
-        for output in ['1: 0.03004\n2: 4.001', '1: 3.005\n2: -4.005', '1: 3.004 pp\n2: -4.001 元']:
-            self.assertEqual(check(body, repair_outputs=[output])['markdown'], check(body)['markdown'])
-
-    def test_recheck_conflicting_and_missing_ids_leave_original_marks(self):
-        body = '合计 87654.32 元。'
-        missing = check(body)
-        for outputs in [['87654.32'], ['1: 87654.32', '1: 87654.32'], ['1: text\n1: 87654.32'], ['33: 87654.32']]:
-            self.assertEqual(check(body, repair_outputs=outputs)['markdown'], missing['markdown'])
-
-    def test_recheck_prose_does_not_remove_chart_notice(self):
-        body = '合计 87654.32 元。'
-        result = check(body, repair_outputs=['1: 87654.32'], raster_chart=True)
-        self.assertEqual(result['unmatched_count'], 0)
-        self.assertEqual(result['markdown'], body + '\n\n图片数据未经程序核对。')
-
-    def test_arithmetic_confirms_only_supported_local_calculations(self):
+    def test_arithmetic_uses_verified_numbers_in_the_same_sentence_or_row(self):
         cases = [
-            ('上期金额 1240 元，本期金额 1550 元，增加 310 元，增长 25.0%。', ['1240','1550']),
+            ('1240 元 → 1550 元，增加 310 元，增长 25.0%。', ['1240','1550']),
             ('样本 291 件、总数 970 件，占比 30.0%。', ['291','970']),
-            ('上期 0.32%，本期 0.35%，上升 0.03 个百分点。', ['0.32%','0.35%']),
-            ('两个量为 750 笔与 300 笔，前者是后者的 2.5 倍。', ['750','300']),
-            ('由 81.27 元降至 66.12 元，下降 15.15 元。', ['81.27','66.12']),
+            ('0.32% → 0.35%，上升 0.03 个百分点。', ['0.32%','0.35%']),
+            ('| 基期 | 本期 | 差额 |\n| --- | --- | --- |\n| 1240 元 | 1550 元 | 310 元 |', ['1240','1550']),
         ]
         for body, observed in cases:
             with self.subTest(body=body):
                 self.assertEqual(check(body, observed)['markdown'], body)
 
-    def test_arithmetic_keeps_wrong_digits_directions_unverified_and_cross_sentence_values_marked(self):
+    def test_arithmetic_keeps_wrong_unsupported_and_out_of_scope_values_marked(self):
         cases = [
-            ('上期 1240 元，本期 1550 元，增量 311 元。', ['1240','1550'], '311 元'),
-            ('上期 1240 元，本期 1550 元，下降 310 元，下降 25.0%。', ['1240','1550'], '310 元'),
-            ('上期 1240 元，本期 1550 元，差额 -310 元。', ['1240','1550'], '-310 元'),
-            ('上期 -1240 元，本期 -930 元，下降 25.0%。', ['-1240','-930'], '25.0%'),
-            ('上期 1240 元，本期 1550 元，增加 310 元。', ['1240'], '310 元'),
-            ('上期 1240 元。本期 1550 元，增加 310 元。', ['1240','1550'], '310 元'),
-            ('上期 1240 元，本期 1550 笔，差额 310 元。', ['1240','1550'], '310 元'),
-            ('12:30 的结果为 780，差额为 768。', ['12','30','780'], '768'),
+            ('1240 元 → 1550 元，增加 311 元。', ['1240','1550'], '311 元'),
+            ('1240 元 → 1550 元，下降 310 元。', ['1240','1550'], '310 元'),
+            ('1240 元 → 1550 元，下降 25.0%。', ['1240','1550'], '25.0%'),
+            ('1240 元 → 1550 元，增加 310 元。', ['1240'], '310 元'),
+            ('上期 1240 元。本期 1550 元，差额 310 元。', ['1240','1550'], '310 元'),
+            ('1240 元、1550 笔，差额 310 元。', ['1240','1550'], '310 元'),
+            ('750 笔与 300 笔，前者是后者的 2.5 倍。', ['750','300'], '2.5'),
+            ('| 数量 | 差额 |\n| --- | --- |\n| 1240 元 | — |\n| 1550 元 | 310 元 |', ['1240','1550'], '310 元'),
+            ('| 序号 | 数量 | 差额 |\n| --- | --- | --- |\n| 201 | 1440 | 1239 |', ['201','1440'], '1239'),
         ]
         for body, observed, marked in cases:
             with self.subTest(body=body):
-                self.assertIn(marked+'（未核对）', check(body, observed)['markdown'])
-        bad_direction = check(cases[1][0], cases[1][1])
-        self.assertIn('25.0%（未核对）', bad_direction['markdown'])
+                self.assertIn(marked + '（未核对）', check(body, observed)['markdown'])
 
-    def test_arithmetic_accepts_previous_row_but_not_earlier_rows_or_index_fields(self):
-        body = ('序号 | 金额 | 差额 | 环比\n--- | --- | --- | ---\n'
-                '201 | 1440 元 | — | —\n202 | 1800 元 | 增加 360 元 | 增长 25.0%\n'
-                '203 | 1900 元 | 增加 460 元 | 50.0%')
-        result = check(body, ['201','202','203','1440','1800','1900'])
-        self.assertIn('增加 360 元 | 增长 25.0%', result['markdown'])
-        self.assertIn('增加 460 元（未核对）', result['markdown'])
-        self.assertIn('50.0%（未核对）', result['markdown'])
-        index = '序号 | 金额 | 差额\n--- | --- | ---\n201 | 1440 | 1239'
-        self.assertIn('1239（未核对）', check(index, ['201','1440'])['markdown'])
-
-    def test_arithmetic_does_not_chain_and_propagates_only_equal_displays(self):
-        body = ('上期 1240 元，本期 1550 元，增加 310 元，另一个差额 930 元。'
-                '再次说明差额为 310 元。其他金额 310 笔。另称减少 310 元。')
+    def test_arithmetic_reuses_proof_without_chaining(self):
+        body = '1240 元 → 1550 元，增加 310 元，另有 930 元。再说明差额为 310 元，另称减少 310 元。'
         result = check(body, ['1240','1550'])
-        self.assertIn('增加 310 元，另一个差额 930 元（未核对）', result['markdown'])
-        self.assertIn('再次说明差额为 310 元。', result['markdown'])
-        self.assertIn('310（未核对） 笔', result['markdown'])
-        self.assertIn('减少 310 元（未核对）', result['markdown'])
-        precision = '上期 44.127 元，本期 56.468 元，差额 12.3 元。再次说明差额为 12.30 元。'
-        result = check(precision, ['44.127','56.468'])
-        self.assertIn('差额 12.3 元。', result['markdown'])
-        self.assertIn('差额为 12.30 元（未核对）', result['markdown'])
+        self.assertIn('增加 310 元，另有 930 元（未核对）', result['markdown'])
+        self.assertIn('再说明差额为 310 元，另称减少 310 元（未核对）。', result['markdown'])
 
-    def test_arithmetic_caps_inputs_and_preserves_numbered_recheck(self):
+    def test_local_arithmetic_has_an_input_cap(self):
         values = [1590 + 17 * i for i in range(15)]
         for limit, expected in [(14, 0), (15, 1)]:
             seen = values[:limit]
             body = '、'.join(f'{value} 元' for value in seen) + '，首两项相差 17 元。'
             self.assertEqual(check(body, list(map(str, seen)))['unmatched_count'], expected)
-        body = '上期 1240 元，本期 1550 元，增加 310 元。另有 9999 元。'
-        first = check(body, ['1240','1550'])
-        self.assertEqual(first['unmatched_details'][0]['number'], '9999 元')
-        self.assertEqual(check(body, ['1240','1550'], repair_outputs=['1: 9999'])['markdown'], body)
-
-    def test_arithmetic_synthetic_digit_mutations_stay_below_one_percent(self):
-        randomizer = random.Random(2 ** 11 + 31)
-        leaks = attempts = 0
-        for _ in range(425):
-            older = randomizer.randrange(1800, 8500)
-            delta = randomizer.randrange(130, 977)
-            newer = older + delta
-            other = randomizer.randrange(500, 1700)
-            rate_before = Decimal(randomizer.randrange(110, 340)) / 100
-            rate_after = rate_before + Decimal(randomizer.randrange(30, 82)) / 100
-            cases = [
-                (f'上期 {older} 元，本期 {newer} 元，另有 {other} 元，增加 ', str(delta), ' 元。',
-                 [str(older), str(newer), str(other)]),
-                (f'样本 {older} 笔，总数 {newer} 笔，另列 {other} 笔，占比 ',
-                 f'{Decimal(older) / newer * 100:.2f}', '%。', [str(older), str(newer), str(other)]),
-                (f'上期 {older} 元，本期 {newer} 元，另有 {other} 元，增长 ',
-                 f'{Decimal(delta) / older * 100:.2f}', '%。', [str(older), str(newer), str(other)]),
-                (f'上期 {rate_before}%，本期 {rate_after}%，上升 ', f'{rate_after-rate_before:.2f}',
-                 ' 个百分点。', [f'{rate_before}%', f'{rate_after}%']),
-                (f'两个量分别为 {newer} 笔和 {older} 笔，前者是后者的 ',
-                 f'{Decimal(newer) / older:.3f}', ' 倍。', [str(newer), str(older)]),
-            ]
-            for before, value, after, observed in cases:
-                position = randomizer.choice([i for i, char in enumerate(value) if char.isdigit()])
-                replacement = str((int(value[position]) + randomizer.randrange(1, 10)) % 10)
-                changed = value[:position] + replacement + value[position + 1:]
-                attempts += 1
-                leaks += check(before + changed + after, observed)['unmatched_count'] == 0
-        self.assertLessEqual(leaks * 100, attempts, f'{leaks}/{attempts} synthetic mutations cleared')
 
     def test_number_marking_never_rewrites_urls_or_attachment_names(self):
         link = '[参考 87654.32](https://synthetic.invalid/report/76543.21?count=12345)'
@@ -290,105 +193,11 @@ class NumericExecutionCheck(unittest.TestCase):
         self.assertEqual(result['status'],'verified')
         self.assertEqual(check('合计 7001 笔。',['7e3'])['unmatched_count'],1)
 
-    def test_plain_counts_need_sources_but_display_ranks_do_not(self):
-        groups, top, rank = 2 * 7, 2 ** 3, 2 * 3
-        text = f'共 {groups} 组。Top {top} 如下。前 {rank} 项占比高。'
-        result = check(text)
-        self.assertEqual(result['unmatched_count'], 1)
-        self.assertIn(f'共 {groups}（未核对） 组。', result['markdown'])
-        self.assertIn(f'Top {top} 如下。前 {rank} 项占比高。', result['markdown'])
-        for value in ['0', '99', '+99', '-99', '0008']:
-            with self.subTest(value=value):
-                self.assertEqual(check(f'项目 {value} 个。')['unmatched_count'], 1)
-                self.assertEqual(check(f'项目 {value} 个。', [value])['unmatched_count'], 0)
-                self.assertEqual(check(f'普通编号 {value}。')['unmatched_count'], 0)
-
-    def test_counts_and_comparisons_use_rows_or_execution_output(self):
-        values = [2, 5, 7, 4]
-        rows = [{'value': value} for value in values]
-        envelope = {'manifest': {'columns': ['value']}, 'rows': rows}
-        # Counts/comparison values may directly quote a query aggregate column.
-        working_days = len(values)
-        exceeding_days = sum(value > 4 for value in values)
-        maximum, minimum = max(values), min(values)
-        for text, value in [(f'共 {working_days} 个工作日。', working_days),
-                            (f'工作日数：{working_days}。', working_days),
-                            (f'共 **{working_days}** 个工作日。', working_days),
-                            (f'最高为 **{maximum}**。', maximum),
-                            (f'{exceeding_days} 天反超。', exceeding_days),
-                            (f'最高为 {maximum}。', maximum),
-                            (f'最低：{minimum}。', minimum),
-                            (f'超过 {exceeding_days} 次。', exceeding_days)]:
-            with self.subTest(text=text):
-                quoted = check(text, envelope=envelope)
-                self.assertEqual(quoted['unmatched_count'], 0)
-                self.assertEqual(quoted['checked_count'], 1)
-                self.assertIn(text, quoted['markdown'])
-                empty = {'manifest': {'columns': []}, 'rows': []}
-                failed = check(text + '独立结论。', envelope=empty)
-                self.assertEqual(failed['unmatched_count'], 1)
-                self.assertIn('独立结论。', failed['markdown'])
-                passed = check(text, [str(value)], envelope=empty)
-                self.assertEqual(passed['unmatched_count'], 0)
-                self.assertEqual(passed['checked_count'], 1)
-                self.assertIn(text, passed['markdown'])
-        self.assertEqual(check('源值 7.00。', envelope=envelope)['unmatched_count'], 0)
-
-    def test_query_count_columns_do_not_need_a_second_print(self):
-        count, total = 23 * 19, 3 * 7
-        envelope = {'manifest': {'columns': ['count', 'total']},
-                    'rows': [{'count': count, 'total': total}]}
-        text = f'近6天主体数：{count} 家。共 {total} 行。'
-        result = check(text, envelope=envelope)
-        self.assertEqual(result['unmatched_count'], 0)
-        self.assertEqual(result['checked_count'], 2)
-        self.assertIn(text, result['markdown'])
-        empty = {'manifest': {'columns': []}, 'rows': []}
-        for count in [0, 3 * 3]:
-            single = {'manifest': {'columns': ['count']}, 'rows': [{'count': count}]}
-            self.assertEqual(check(f'共 {count} 行。', envelope=single)['unmatched_count'], 0)
-            self.assertEqual(check(f'共 {count} 行。', envelope=empty)['unmatched_count'], int(count != 0))
-
-    def test_returned_rows_and_text_groups_are_count_only_evidence(self):
-        # Independent grid: six groups, each with six rows. Metrics stay disjoint from all counts.
-        width = 2 * 3
-        rows = [{'category': chr(65 + i // width), 'amount': 1000 + 11 * i} for i in range(width ** 2)]
-        envelope = {'manifest': {'columns': [{'name': 'category', 'type': 'String'},
-                                            {'name': 'amount', 'type': 'UInt64'}]}, 'rows': rows}
-        for body in [f'共 {len(rows)} 条记录，分为 {width} 个分组。', f'共 {width} 个组。']:
-            with self.subTest(body=body):
-                self.assertEqual(check(body, envelope=envelope)['markdown'], body)
-        small = {**envelope, 'rows': rows[:2]}
-        self.assertEqual(check('展示 2 行结果。', envelope=small)['markdown'], '展示 2 行结果。')
-        bad = f'共 {width} 行，分为 {len(rows)} 个分组，金额 {width}.00 元，占比 {len(rows)}%。'
-        self.assertEqual(check(bad, envelope=envelope)['unmatched_count'], 4)
-        self.assertEqual(check(f'删除 {len(rows)} 行。', envelope=envelope)['unmatched_count'], 1)
-        partial = {**small, 'manifest': {**envelope['manifest'], 'truncated': True}}
-        self.assertEqual(check('返回 2 行结果。', envelope=partial)['unmatched_count'], 0)
-        self.assertEqual(check('共 2 条记录。', envelope=partial)['unmatched_count'], 1)
-
-    def test_group_count_matches_the_named_dimension(self):
-        rows = [{'area': chr(65 + i // 2), 'category': chr(65 + i % 2)} for i in range(6)]
-        columns = [{'name': name, 'type': 'String'} for name in rows[0]]
-        manifest = {'columns': columns, 'context': {'grouping_columns': ['sample.area', '`category`']}}
-        envelope = {'manifest': manifest, 'rows': rows}
-        self.assertEqual(check('按 area 看有 3 个分组。', envelope=envelope)['unmatched_count'], 0)
-        self.assertEqual(check('按 category 看有 3 个分组。', envelope=envelope)['unmatched_count'], 1)
-        self.assertEqual(check('共 3 个分组。', envelope=envelope)['unmatched_count'], 1)
-        missing = {**envelope, 'rows': [*rows[:-1], {**rows[-1], 'category': None}]}
-        self.assertEqual(check('按 category 看有 3 个分组。', envelope=missing)['unmatched_count'], 1)
-        numeric_rows = [{'bucket': 97 + 6 * (i // 2)} for i in range(6)]
-        numeric_manifest = {'columns': [{'name': 'bucket', 'type': 'UInt64'}],
-                            'context': {'grouping_columns': ['sample.bucket']}}
-        self.assertEqual(check('共 3 个分组。', envelope={'manifest': numeric_manifest, 'rows': numeric_rows})
-                         ['unmatched_count'], 0)
-
-    def test_row_count_keeps_numbered_recheck_indices_stable(self):
-        body = f'返回 {len(ROWS)} 条记录，合计 87654.32 元。'
-        first = check(body)
-        self.assertEqual(first['unmatched_details'][0]['number'], '87654.32 元')
-        self.assertEqual(len(first['unmatched_details']), 1)
-        self.assertEqual(check(body, repair_outputs=['1: 87654.32'])['markdown'], body)
+    def test_small_unformatted_counts_do_not_enter_numeric_checking(self):
+        text = '共 8 个值、6 个组、36 条记录和 2 行结果。'
+        self.assertEqual(check(text)['markdown'], text)
+        checked = check(text + ' 金额 8 元。占比 6%。变化下降 2。')
+        self.assertEqual(checked['unmatched_count'], 3)
 
     def test_notice_only_reports_unmatched_values_and_unchecked_charts(self):
         result = check('已算值 4.00。错值 76543.21。', ['4'], raster_chart=True)

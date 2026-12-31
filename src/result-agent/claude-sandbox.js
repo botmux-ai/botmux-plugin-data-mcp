@@ -12,7 +12,7 @@ function executable(name, path) {
  * native Bash sandbox alone does not isolate other built-in tools. The new
  * adapter is deliberately macOS-only; existing Codex platforms are unchanged.
  * There is no fallback to an unsandboxed process. */
-export function claudeSandbox({ platform = process.platform, binary, args, env, root, inputPath, readonlyFiles = [], readonlyRoots, port }) {
+export function claudeSandbox({ platform = process.platform, binary, args, env, root, inputPath, readonlyRoots, port }) {
   if (platform !== 'darwin') throw new Error('result_agent_claude_platform_unsupported');
   const cli = executable(binary, env.PATH);
   const q = JSON.stringify;
@@ -23,7 +23,7 @@ export function claudeSandbox({ platform = process.platform, binary, args, env, 
     '(allow mach-lookup (global-name "com.apple.system.logger"))',
     ...reads.filter(existsSync).map(path => `(allow file-read* file-map-executable (subpath ${q(realpathSync(path))}))`),
     `(allow file-read* file-write* (subpath ${q(root)}))`,
-    ...[inputPath, ...readonlyFiles].map(path => `(deny file-write* (literal ${q(path)}))`),
+    `(deny file-write* (literal ${q(inputPath)}))`,
     '(allow file-write-data (literal "/dev/null"))',
     `(allow network-outbound (remote tcp "localhost:${port}"))`,
   ].join('\n');

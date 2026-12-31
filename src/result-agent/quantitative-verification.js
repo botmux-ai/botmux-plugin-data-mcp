@@ -49,13 +49,12 @@ export function assertQuantitativeSeal(authored) {
   }
 }
 
-export async function verifyQuantitativeCandidate({ candidate, envelope, source, files, python = 'python3', deadlineMs, signal, trustedResourceUrls = [], draftStage = 'initial', executionSources = {}, repairOutputs }) {
+export async function verifyQuantitativeCandidate({ candidate, envelope, source, files, python = 'python3', deadlineMs, signal, trustedResourceUrls = [], draftStage = 'initial', executionSources = {} }) {
   if (Date.now() >= deadlineMs || signal?.aborted) throw new Error('result_agent_timeout');
   const snapshots = files.map(file => artifactSnapshot(file.path));
   const request = JSON.stringify({ envelope, candidate,
     raster_chart: files.some(file => file.type === 'chart'),
     execution_outputs: executionSources.outputs || [], execution_incomplete: executionSources.incomplete === true,
-    ...(repairOutputs?.length ? { repair_outputs: repairOutputs } : {}),
     resource_urls: [...trustedResourceUrls, ...files.flatMap(file => [file.filename, encodeURIComponent(file.filename)])] });
   const result = await new Promise((resolve, reject) => {
     const child = spawn(python, ['-E', '-s', '-B', checker], { cwd: dirname(checker),
@@ -88,17 +87,13 @@ export async function verifyQuantitativeCandidate({ candidate, envelope, source,
   files.forEach((file, index) => {
     if (seal.files[index].digest !== snapshots[index].digest) throw new Error('result_agent_numeric_artifact_changed');
   });
-  const verified = { markdown, files, quantitativeSeal: seal,
+  return { markdown, files, quantitativeSeal: seal,
     audit: { numericStatus: result.status, numericUnmatchedCount: result.unmatched_count,
       numericUnmatchedTypes: safeNumericUnmatchedTypes(result.unmatched_types),
       numericFileEvidenceSkipReasons: safeFileEvidenceSkipReasons(executionSources.fileSkipReasons),
       numericSourceAudit: safeNumericSourceAudit(result.source_audit),
       numericExecutionCommands: executionSources.commandCount || 0, numericExecutionFiles: executionSources.fileCount || 0,
       numericDrafts: safeNumericDrafts([{ stage: draftStage, format: 'markdown', status: result.status, reasons: result.errors }]) } };
-  Object.defineProperty(verified, 'privateVerification', { value: {
-    issues: result.unmatched_details, truncated: result.truncated === true,
-  } });
-  return verified;
 }
 
 export function appendQuantitativeStorageNotice(authored) {

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { safeNumericDrafts, safeQuantitativeAudit } from './quantitative-audit.js';
 
 const modelFailures = new Set(['result_agent_model_request_failed', 'result_agent_model_request_timeout']);
 const retryableFailures = new Set([
@@ -10,60 +9,6 @@ const retryableFailures = new Set([
 ]);
 // Leave time for CLI startup and a useful attempt inside the original deadline.
 const RETRY_MIN_REMAINING_MS = 5000;
-const DELIVERY_RESERVE_MS = 1000;
-const repairTimeouts = new Set(['result_agent_timeout', 'result_agent_model_request_timeout']);
-
-export function measuredRepairBudget(runtimeConfig) {
-  const configured = Number(runtimeConfig?.value('DATA_MCP_NUMERIC_REPAIR_BUDGET_MS'));
-  return Number.isSafeInteger(configured) && configured > 0 ? configured : 0;
-}
-
-async function tryNumericRepair(initial, options, runTask, combineAudit, frozenEnvelope) {
-  const draft = initial.privateNumericRepairContext;
-  const before = initial.audit.numericUnmatchedCount;
-  if (!draft) return initial;
-  const stats = { attempted: false, outcome: 'skipped', before, after: null, durationMs: 0 };
-  if (!before) {
-    initial.audit = { ...initial.audit, numericRepair: stats };
-    return initial;
-  }
-  const start = Date.now();
-  const budget = measuredRepairBudget(options.runtimeConfig);
-  const deadlineMs = start + budget;
-  let selected = initial, repairAudit = {};
-  if (!draft.truncated && draft.issues.length && budget > 0 && deadlineMs <= options.config.deadlineMs - DELIVERY_RESERVE_MS) {
-    stats.attempted = true;
-    try {
-      const repaired = await runTask({
-        ...options, envelope: JSON.parse(frozenEnvelope), taskId: randomUUID(), deferCleanup: false,
-        config: { ...options.config, deadlineMs, maxAttempts: 1 },
-        executeHostTool: undefined, contextEvidence: undefined, trustedResourceUrls: draft.resourceUrls,
-        numericRepair: draft,
-      });
-      repairAudit = repaired.audit;
-      if (Date.now() >= deadlineMs) {
-        stats.outcome = 'timeout';
-      } else {
-        stats.after = repairAudit.numericUnmatchedCount ?? null;
-        if (stats.after !== null && stats.after < before && repairAudit.numericExecutionCommands > 0) {
-          selected = repaired;
-          stats.outcome = 'applied';
-        } else {
-          stats.outcome = 'not_applied';
-        }
-      }
-    } catch (error) {
-      repairAudit = error?.resultAgentAudit || {};
-      stats.outcome = repairTimeouts.has(error?.message) ? 'timeout' : 'failed';
-    } finally {
-      stats.durationMs = Date.now() - start;
-    }
-  }
-  const combined = combineAudit(initial.audit, repairAudit, false);
-  selected.audit = { ...initial.audit, ...combined, ...safeQuantitativeAudit(selected.audit), numericRepair: stats,
-    numericDrafts: safeNumericDrafts([...(initial.audit.numericDrafts || []), ...(repairAudit.numericDrafts || [])]) };
-  return selected;
-}
 
 /** Reuse the same source and deadline for at most two fresh local attempts.
  * Delivery remains outside this runner; possible external writes forbid replay. */
@@ -83,7 +28,7 @@ export function createQuantitativeTaskRunner({ runTask, recoverTask, taskOptions
       try {
         const result = await runTask({ ...options, envelope: JSON.parse(frozenEnvelope) });
         result.audit = record(result.audit || {}, 'succeeded');
-        return await tryNumericRepair(result, options, runTask, combineAudit, frozenEnvelope);
+        return result;
       } catch (error) {
         let audit = error.resultAgentAudit || {};
         if (options.numericVerification) {
