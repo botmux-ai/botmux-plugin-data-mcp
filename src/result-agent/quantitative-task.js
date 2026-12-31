@@ -11,6 +11,7 @@ const retryableFailures = new Set([
 // Leave time for CLI startup and a useful attempt inside the original deadline.
 const RETRY_MIN_REMAINING_MS = 5000;
 const DELIVERY_RESERVE_MS = 1000;
+const repairTimeouts = new Set(['result_agent_timeout', 'result_agent_model_request_timeout']);
 
 function measuredRepairBudget(runtimeConfig) {
   const configured = Number(runtimeConfig?.value('DATA_MCP_NUMERIC_REPAIR_BUDGET_MS'));
@@ -21,7 +22,7 @@ async function tryNumericRepair(initial, options, runTask, combineAudit, frozenE
   const draft = initial.privateNumericRepairContext;
   const before = initial.audit.numericUnmatchedCount;
   if (!draft) return initial;
-  const stats = { attempted: false, before, after: null, durationMs: 0 };
+  const stats = { attempted: false, outcome: 'skipped', before, after: null, durationMs: 0 };
   if (!before) {
     initial.audit = { ...initial.audit, numericRepair: stats };
     return initial;
@@ -40,11 +41,20 @@ async function tryNumericRepair(initial, options, runTask, combineAudit, frozenE
         numericRepair: draft,
       });
       repairAudit = repaired.audit;
-      stats.after = repaired.audit.numericUnmatchedCount ?? null;
-      if (Date.now() < deadlineMs && stats.after !== null && stats.after < before
-        && repairAudit.numericExecutionCommands > 0) selected = repaired;
+      if (Date.now() >= deadlineMs) {
+        stats.outcome = 'timeout';
+      } else {
+        stats.after = repairAudit.numericUnmatchedCount ?? null;
+        if (stats.after !== null && stats.after < before && repairAudit.numericExecutionCommands > 0) {
+          selected = repaired;
+          stats.outcome = 'applied';
+        } else {
+          stats.outcome = 'not_applied';
+        }
+      }
     } catch (error) {
-      repairAudit = error.resultAgentAudit || {};
+      repairAudit = error?.resultAgentAudit || {};
+      stats.outcome = repairTimeouts.has(error?.message) ? 'timeout' : 'failed';
     } finally {
       stats.durationMs = Date.now() - start;
     }

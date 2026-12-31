@@ -77,6 +77,8 @@ botmux plugin enable data-mcp --bot <BOT_NAME_OR_INDEX>
 已启用数字核对的应用可选用一次补算。部署方根据同模型、同运行入口的实测耗时设置
 `DATA_MCP_NUMERIC_REPAIR_BUDGET_MS`（毫秒）。未配置或本轮剩余时间不足时直接交付带标注的首稿。
 补算只重新核对未确认的数字，保留已确认数字和原稿附件、图表、链接及正文措辞。
+审计的 `numeric_verification.numericRepair.outcome` 区分跳过（`skipped`）、采用（`applied`）、
+完成但未采用（`not_applied`）、超时（`timeout`）和报错（`failed`），并保留耗时和核对数。
 
 ## protectedResultTools 通用插槽
 

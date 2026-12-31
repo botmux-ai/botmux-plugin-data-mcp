@@ -2,6 +2,7 @@ import { RESULT_WORKER_TIMEOUT_MS } from './execution-budget.js';
 
 // Enums, counts and digests only: source text, model labels and error bodies never enter audit.
 const statuses = new Set(['verified', 'partial', 'failed', 'not_applicable']);
+const repairOutcomes = new Set(['skipped', 'applied', 'not_applied', 'timeout', 'failed']);
 const kinds = new Set(['candidate', 'narrative', 'model']);
 const codes = new Set(['unbound_quantitative_text', 'execution_evidence_incomplete', 'no_deliverable_content', 'model_request_failed', 'model_request_timeout', 'overall_timeout', 'cancelled', 'parent_disconnected', 'inference_failed', 'verifier_failed', 'output_rejected', 'authentication_failed']);
 const fileEvidenceSkipReasons = new Set(['failed_command', 'unfinished_command', 'unfinished_edit', 'unknown_edit_target', 'snapshot_unavailable', 'snapshot_incomplete', 'evidence_capacity']);
@@ -39,7 +40,10 @@ function numericRepairAudit(value) {
   const validCount = count => Number.isSafeInteger(count) && count >= 0 && count <= 50000;
   if (typeof value?.attempted !== 'boolean' || !validCount(value.before)
     || !(value.after === null || validCount(value.after)) || !Number.isSafeInteger(value.durationMs) || value.durationMs < 0 || value.durationMs > RESULT_WORKER_TIMEOUT_MS) return undefined;
-  return { attempted: value.attempted, before: value.before, after: value.after, durationMs: value.durationMs };
+  return {
+    attempted: value.attempted, before: value.before, after: value.after, durationMs: value.durationMs,
+    ...(repairOutcomes.has(value.outcome) ? { outcome: value.outcome } : {}),
+  };
 }
 
 export function safeQuantitativeAudit(value) {

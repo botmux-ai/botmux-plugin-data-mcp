@@ -80,6 +80,10 @@ try {
  const safe=safeQuantitativeAudit({...value.audit,outputs:['PRIVATE_OUTPUT'],command:'PRIVATE_COMMAND',rows:[{secret:'PRIVATE_ROW'}],numericSourceAudit:{...value.audit.numericSourceAudit,text:'PRIVATE_TEXT'}});
  assert(!JSON.stringify(safe).includes('PRIVATE'));
  assert.equal(safe.numericExecutionCommands,1);assert.equal(safe.numericUnmatchedCount,1);
+ const legacyRepair={attempted:true,before:2,after:null,durationMs:15};
+ for(const repair of [legacyRepair,{...legacyRepair,outcome:'PRIVATE_ERROR_DETAILS',message:'PRIVATE_ERROR_BODY'}]){
+  assert.deepEqual(safeQuantitativeAudit({...value.audit,numericRepair:repair}).numericRepair,legacyRepair);
+ }
  const projected=safeQuantitativeAudit({...value.audit,numericFileEvidenceSkipReasons:['failed_command','PRIVATE_SKIP_PATH','failed_command',123,{path:'PRIVATE_ROW'}]});
  assert.deepEqual(projected.numericFileEvidenceSkipReasons,['failed_command']);assert(!JSON.stringify(projected).includes('PRIVATE'));
  const skipped=await verifyQuantitativeCandidate({...opts,candidate:'错误 87654.32。结论保留。',executionSources:{outputs:[],incomplete:true,fileSkipReasons:['failed_command','PRIVATE_SKIP_PATH']}});

@@ -78,24 +78,38 @@ async function repairScenario(mode) {
    assert.deepEqual(options.envelope,envelope);
    assert.deepEqual(options.numericRepair.issues,repairContext.issues);
    if(mode==='timeout')throw Error('result_agent_timeout');
-   return verifyQuantitativeCandidate({candidate,envelope,source,files:[],trustedResourceUrls:resourceUrls,deadlineMs: options.config.deadlineMs,
-    draftStage:'repair',executionSources:{commandCount:1}, repairOutputs:[mode==='verified_original'?'54321.09':'3.75'],
+   if(mode==='provider_timeout')throw Error('result_agent_model_request_timeout');
+   if(mode==='failed')throw Error('SYNTHETIC_REPAIR_ERROR_PAYLOAD');
+   const verified = await verifyQuantitativeCandidate({candidate,envelope,source,files:[],trustedResourceUrls:resourceUrls,deadlineMs: options.config.deadlineMs,
+    draftStage:'repair',executionSources:{commandCount:1}, repairOutputs:[['verified_original','late'].includes(mode)?'54321.09':'3.75'],
     corrections:mode==='magnitude'?'{"1":"3.75"}':mode==='unprinted'?'{"1":"2.50"}':mode==='duplicate_key'?'{"1":"3.75","1":"3.75"}':undefined});
+   if(mode==='late') Date.now=()=>options.config.deadlineMs;
+   return verified;
   }});
- const result=await run({});
+ const now=Date.now;
+ let result;
+ try{result=await run({});}finally{Date.now=now;}
  const corrected=mode==='magnitude'||mode==='verified_original';
  const expected=mode==='magnitude'?candidate.replace('54321.09','3.75'):candidate;
  assert.equal(result.markdown,corrected?expected:initial.markdown);
  assert.equal(calls,['skip','budget_unset'].includes(mode)?1:2);
  assert.equal(result.audit.numericRepair.attempted,calls===2);
  assert.equal(result.audit.numericRepair.before,1);
- assert.equal(result.audit.numericRepair.after,['timeout','skip','budget_unset'].includes(mode)?null:corrected?0:1);
- assert(!JSON.stringify(result.audit).includes('54321.09'));
+ const outcomes={skip:'skipped',budget_unset:'skipped',timeout:'timeout',provider_timeout:'timeout',late:'timeout',failed:'failed',
+  magnitude:'applied',verified_original:'applied',unprinted:'not_applied',duplicate_key:'not_applied'};
+ const outcome=outcomes[mode];
+ assert.equal(result.audit.numericRepair.after,['applied','not_applied'].includes(outcome)?corrected?0:1:null);
+ store.audit(identity,randomUUID(),'',null,'result_agent_succeeded',Date.now(),result.audit);
+ const persisted=JSON.parse(readFileSync(store.auditPath,'utf8').trim().split('\n').at(-1)).numeric_verification.numericRepair;
+ assert.equal(persisted.outcome,outcome);
+ assert.equal(persisted.attempted,calls===2);
+ const audit=JSON.stringify(persisted);
+ assert(!audit.includes('54321.09')&&!audit.includes('SYNTHETIC_REPAIR_ERROR_PAYLOAD'));
 }
 
 try{
  for(const mode of modes)await scenario(mode);
  await scenario('request_failed',{effects:true});await scenario('request_timeout',{expire:true});
- for(const mode of ['skip','budget_unset','timeout','magnitude','verified_original','unprinted','duplicate_key'])await repairScenario(mode);
+ for(const mode of ['skip','budget_unset','timeout','provider_timeout','late','failed','magnitude','verified_original','unprinted','duplicate_key'])await repairScenario(mode);
  console.log('result-task outcomes: valid/partial/invalid, model request failure/local timeout, total timeout/cancel/auth/generic/verifier failures, unknown effects and expiry; result + persisted audit and bounded processing retries passed');
 }finally{rmSync(root,{recursive:true,force:true});}

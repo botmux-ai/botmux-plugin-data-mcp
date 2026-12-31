@@ -206,6 +206,7 @@ try{
    assert.equal(audit.numericRepair?.attempted,true);
    assert.equal(audit.numericRepair?.before,1);
    assert.equal(audit.numericRepair?.after,mode==='repair_worse'?1:0);
+   assert.equal(audit.numericRepair?.outcome,mode==='repair_worse'?'not_applied':'applied');
   }
   if(['cli_retry','cli_crash'].includes(mode)){
    const events=readFileSync(join(caseHome,'active-results-v1','audit.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
