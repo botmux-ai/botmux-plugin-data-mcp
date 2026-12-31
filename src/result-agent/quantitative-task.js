@@ -13,7 +13,7 @@ const RETRY_MIN_REMAINING_MS = 5000;
 const DELIVERY_RESERVE_MS = 1000;
 const repairTimeouts = new Set(['result_agent_timeout', 'result_agent_model_request_timeout']);
 
-function measuredRepairBudget(runtimeConfig) {
+export function measuredRepairBudget(runtimeConfig) {
   const configured = Number(runtimeConfig?.value('DATA_MCP_NUMERIC_REPAIR_BUDGET_MS'));
   return Number.isSafeInteger(configured) && configured > 0 ? configured : 0;
 }

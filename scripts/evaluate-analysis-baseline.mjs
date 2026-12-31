@@ -9,6 +9,7 @@ import { loadHostChart } from './analysis-baseline/host-chart.mjs';
 import { acquireRunLock } from './analysis-baseline/lock.mjs';
 import { openCheckpoint } from './analysis-baseline/checkpoint.mjs';
 import { saveAttemptOutput } from './analysis-baseline/outputs.mjs';
+import { measuredRepairBudget } from '../src/result-agent/quantitative-task.js';
 import { evaluate } from './analysis-baseline/runner.mjs';
 import { resolveSignedAppTestProfile, TEST_PROFILE_ALLOWED_KEYS } from '../src/mcp/signed-app-profile.js';
 
@@ -63,6 +64,7 @@ try{
   try{
   const entry=fileURLToPath(new URL('../src/mcp/run-result-agent.js',import.meta.url));
   const modelConfig=Object.fromEntries(['DATA_MCP_RESULT_CLI_KIND','DATA_MCP_RESULT_MODEL','DATA_MCP_RESULT_MODEL_MAX_TOKENS','DATA_MCP_RESULT_MODEL_ENABLE_THINKING','DATA_MCP_RESULT_MODEL_TEMPERATURE','DATA_MCP_RESULT_MODEL_MAX_CONCURRENCY','DATA_MCP_RESULT_CHUNKING'].map(k=>[k,runtimeConfig.value(k)||null]));
+  modelConfig.DATA_MCP_NUMERIC_REPAIR_BUDGET_MS=measuredRepairBudget(runtimeConfig)||null;
   let evaluatorRevision;try{evaluatorRevision=execFileSync('git',['-C',fileURLToPath(new URL('..',import.meta.url)),'rev-parse','HEAD'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();}catch{evaluatorRevision='unversioned';}
   const codeHash=createHash('sha256');
   const hashCode=(url,prefix='')=>{

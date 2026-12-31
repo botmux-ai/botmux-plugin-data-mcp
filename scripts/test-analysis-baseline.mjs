@@ -51,7 +51,8 @@ const fake=async(result,args,config,timeout,capacity,context)=>{
  calls++;active++;peak=Math.max(peak,active);assert.equal(context.numericVerification,true);assert.equal(context.queryOrigin,'current_query');
  assert.equal(context.executeHostTool,undefined);assert(!Object.hasOwn(args,'expected'));assert(!Object.hasOwn(result,'expected'));
  await new Promise(r=>setImmediate(r));active--;tick+=20;
- const audit={modelAttemptCount:4,nativeCommandCount:2,numericOmittedCount:0,analysisHelperUsage:{status:'available',functions:{summarize:1}}};
+ const audit={modelAttemptCount:4,nativeCommandCount:2,numericOmittedCount:0,numericStatus:'partial',
+  numericRepair:{attempted:true,before:1,after:null,durationMs:20,outcome:calls===2?'timeout':'failed',message:'SYNTHETIC_REPAIR_DIAGNOSTIC'},analysisHelperUsage:{status:'available',functions:{summarize:1}}};
  if(calls===1)throw Object.assign(Error('result_agent_failed'),{resultAgentAudit:{...audit,numericOmittedCount:3}});
  return {markdown:'Synthetic only',files:[],audit};
 };
@@ -59,6 +60,9 @@ const result=await evaluate({runtimeConfig:{},pluginHome:'/synthetic',run:fake,n
 assert.equal(calls,60);assert.equal(peak,1);assert.equal(result.records.filter(r=>r.succeeded).length,59);
 assert.equal(result.records[0].omittedNumbers,3);assert.equal(result.records[1].modelRounds,4);assert.equal(result.records[1].scriptRuns,2);assert.equal(result.records[1].helperUsed,true);
 assert(!JSON.stringify(result).includes('Synthetic only'));
+assert.deepEqual(result.records[1].numericRepair,{attempted:true,before:1,after:null,durationMs:20,outcome:'timeout'});
+assert.equal(result.records[2].numericRepair.outcome,'failed');
+assert(!JSON.stringify(result).includes('SYNTHETIC_REPAIR_DIAGNOSTIC'));
 const summary=summarize(Array.from({length:10},(_,i)=>({category:'synthetic',elapsedMs:i+1,succeeded:true,passed:i<5,helperUsed:null,modelRounds:null,scriptRuns:null,omittedNumbers:null})))[0];
 assert.equal(summary.medianMs,5);assert.equal(summary.p90Ms,9);assert.equal(summary.answerPassRate,.5);assert.equal(summary.averageScriptRuns,null);assert.equal(summary.helperUseRate,null);assert.equal(summary.omittedNumbers,null);
 const root=mkdtempSync(join(tmpdir(),'analysis-baseline-'));let server;
@@ -87,6 +91,9 @@ try{
  writeFileSync(localEnv,envText.replace('TIMEOUT_MS=1000','TIMEOUT_MS=2000'),{mode:0o600});
  const changed=spawnSync(process.execPath,[...baseArgs,'--resume',runFolder],{timeout:10000,encoding:'utf8'});
  assert.equal(changed.status,1);assert(changed.stderr.includes('evaluation_checkpoint_mismatch'));
+ writeFileSync(localEnv,envText+'DATA_MCP_NUMERIC_REPAIR_BUDGET_MS=10000\n',{mode:0o600});
+ const changedRepair=spawnSync(process.execPath,[...baseArgs,'--resume',runFolder],{timeout:10000,encoding:'utf8'});
+ assert.equal(changedRepair.status,1);assert(changedRepair.stderr.includes('evaluation_checkpoint_mismatch'));
  assert.equal(readFileSync(join(runFolder,'checkpoint.json'),'utf8'),savedText);
  // Actual shared entry, isolated worker and the production native prompt.
  let observed=0;server=createServer(async(req,res)=>{let raw='';for await(const b of req)raw+=b;
