@@ -17,13 +17,15 @@ import {followupProcessingFailure} from './followup-processing-failure.js';
 import {inspectRegisteredResources} from './registered-resource-inspection.js';
 import { safeNativeTiming } from '../result-agent/native-timing.js';
 import { requestServiceJson } from './service-transport.js';
-import { ACCESS_AUDIT_MAX_BYTES, accessAuditLimitReceipt, isAccessAuditTool, serializeAccessAuditMessage, validAccessAuditId } from './access-audit-response.js';
+import { ACCESS_AUDIT_MAX_BYTES, ROW_POLICY_AUDIT_TOOL, ROW_POLICY_DETAILS_TOOL, accessAuditLimitReceipt, isAccessAuditTool, serializeAccessAuditMessage, validAccessAuditId } from './access-audit-response.js';
 import { sanitizeMetadataSearchResult } from './metadata-search-result.js';
 import { safeValidationDiagnostics, validationExceptionGuidance, validationFailureReceipt } from './validation-diagnostics.js';
 import { analysisOutcomeFor } from './analysis-outcome.js';
 import { RESULT_PREPARATION_BUDGET_MS, RESULT_TOOL_TIMEOUT_MS } from '../result-agent/execution-budget.js';
 import { safePlanningAudit, safeCompressionOutcome } from './planning-audit.js';
 import { safeCompletenessFailure, normalizeResultRequirements, resultRequirementsSchema } from '../result-agent/result-requirements.js';
+import { rowPolicyAuditMarkdown } from './row-policy-audit-delivery.js';
+import { rowPolicyMetadataReply } from './row-policy-audit-metadata.js';
 import { useProtectedHostDelivery, prepareHostResultDelivery } from './host-result-delivery.js';
 import { isBoundScheduleCaller } from './scheduled-caller.js';
 import { renderQueryContext } from '../result-agent/query-context.js';
@@ -118,7 +120,7 @@ function ok(id, result, auditId) {
   const context = modelEgressContext.getStore();
   const message = { jsonrpc: '2.0', id, result: context?.protected
     ? receiptOnlyToolResult(context.name, result, context.caller) : result };
-  if (isAccessAuditTool(context?.name)) {
+  if (isAccessAuditTool(context?.name) || [ROW_POLICY_AUDIT_TOOL, ROW_POLICY_DETAILS_TOOL].includes(context?.name)) {
     process.stdout.write(serializeAccessAuditMessage(message, auditId));
     return;
   }
@@ -663,6 +665,8 @@ function servicePath(kind) {
   if (kind === 'searchSnapshot') return '/agent/search-metadata-snapshot';
   if (kind === 'searchDlcTables') return '/agent/search-dlc-tables';
   if (kind === 'subjectsByTable') return '/agent/inspect-ck-subjects-by-table';
+  if (kind === 'rowPoliciesByTable') return '/agent/inspect-ck-row-policies-by-table';
+  if (kind === 'rowPolicyDetails') return '/agent/deliver-ck-row-policy-details';
   if (kind === 'resourcesBySubject') return '/agent/inspect-ck-resources-by-subject';
   if (kind === 'defaultRoleBaseline') return '/agent/audit-ck-default-role-baseline';
   throw new Error(`unsupported_service_kind:${String(kind)}`);
@@ -1583,7 +1587,7 @@ async function callDataMcpService(kind, caller, args, runtimeConfig, existingSto
     return callSnapshotService(kind, caller, trustedCallerPayload(caller), runtimeConfig);
   }
 
-  if (kind === 'subjectsByTable') {
+  if (['subjectsByTable', 'rowPoliciesByTable', 'rowPolicyDetails'].includes(kind)) {
     if (!caller.turnId) {
       return {
         status: 'validation_error', result_class: 'policy_error', verdict: 'inconclusive',
@@ -1594,7 +1598,11 @@ async function callDataMcpService(kind, caller, args, runtimeConfig, existingSto
     const targetTables = Array.isArray(args.target_tables)
       ? args.target_tables.filter(value => typeof value === 'string').map(value => value.trim())
       : [];
-    if (!targetTables.length || targetTables.length > 50) {
+    const invalidPolicyScope = kind !== 'subjectsByTable'
+      && (Object.keys(args).some(key => key !== 'target_tables')
+        || targetTables.length !== args.target_tables?.length
+        || !targetTables.every(table => /^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$/u.test(table)));
+    if (!targetTables.length || targetTables.length > 50 || invalidPolicyScope) {
       return {
         status: 'validation_error', result_class: 'policy_error', verdict: 'inconclusive',
         error_code: 'invalid_access_inspection_scope',
@@ -1813,7 +1821,7 @@ function trustedCallerPayload(caller) {
 
 async function callSnapshotService(kind, caller, payload, runtimeConfig) {
   const isAudit = [
-    'defaultRoleBaseline', 'subjectsByTable', 'resourcesBySubject',
+    'defaultRoleBaseline', 'subjectsByTable', 'resourcesBySubject', 'rowPoliciesByTable', 'rowPolicyDetails',
   ].includes(kind);
   let response;
   try {
@@ -2108,6 +2116,33 @@ async function handleToolCall(request) {
     return;
   }
 
+  if (name === ROW_POLICY_AUDIT_TOOL || name === ROW_POLICY_DETAILS_TOOL) {
+    if (name === ROW_POLICY_DETAILS_TOOL) {
+      if (modelMode !== 'dual') {
+        error(request.id, -32602, `unknown_tool:${name}`);
+        return;
+      }
+      try { useProtectedHostDelivery(caller, 'receipt-only'); }
+      catch (issue) { ok(request.id, jsonTool(directReplyFailure(issue))); return; }
+    }
+    const policyIssue = callerPolicyIssue(caller);
+    if (policyIssue) { ok(request.id, jsonTool(policyIssue)); return; }
+    const rawDetails = name === ROW_POLICY_DETAILS_TOOL || modelMode === 'single';
+    const body = await callDataMcpService(rawDetails ? 'rowPolicyDetails' : 'rowPoliciesByTable',
+      caller, argsFrom(request), runtimeConfig);
+    if (name === ROW_POLICY_DETAILS_TOOL) {
+      ok(request.id, prepareHostResultDelivery(caller, {
+        deliveryId: `data-result-${randomUUID()}`,
+        markdown: rowPolicyAuditMarkdown(body),
+        responseKind: 'auxiliary',
+      }, nonBlankProcessEnv('BOTMUX_PLUGIN_HOME')));
+    } else {
+      const result = rawDetails ? body : rowPolicyMetadataReply(body);
+      ok(request.id, toolText(JSON.stringify(result)), validAccessAuditId(result?.audit_id));
+    }
+    return;
+  }
+
   if (name === 'inspect_ck_subjects_by_table') {
     const body = await callDataMcpService('subjectsByTable', caller, argsFrom(request), runtimeConfig);
     ok(request.id, body?.scope === 'configured_cluster' ? toolText(JSON.stringify(body)) : jsonTool(body),
@@ -2343,6 +2378,25 @@ function toolSchemas() {
         additionalProperties: false,
       },
     },
+    ...[
+      [ROW_POLICY_AUDIT_TOOL,
+        'Read-only ClickHouse row-policy audit for explicit database.table names. Includes database-wide policies and verified Distributed backing tables. Requires the caller audit allowlist and all configured nodes (at least two). In dual mode returns policy names, principals, filter summaries and comparison without filter expressions. In single mode returns full rules.'],
+      ...(dataMcpModelMode() === 'dual' ? [[ROW_POLICY_DETAILS_TOOL,
+        'Only when the user requests original row filter expressions, independently audit the same explicitly requested tables and deliver the full rules in an auxiliary protected reply. Use the receipt to confirm delivery. Do not reread the protected message. Proceed with the ordinary final response.']] : []),
+    ].map(([name, description]) => ({
+      name, description,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          target_tables: {
+            type: 'array', minItems: 1, maxItems: 50,
+            items: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*$' },
+          },
+        },
+        required: ['target_tables'],
+        additionalProperties: false,
+      },
+    })),
     {
       name: 'inspect_ck_resources_by_subject',
       description: 'List direct and inherited resources in the permission-audit data source for explicit accounts or roles. A configured cluster reports resource_metadata_anomalies. When results_omitted=see_node_results, read the representative node_results records and identical_nodes for coverage. single_endpoint cannot prove cluster-wide absence. Fixed template. Never accepts SQL.',

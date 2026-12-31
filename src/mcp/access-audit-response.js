@@ -1,6 +1,8 @@
 // The downstream MCP stdio reader has a 10 MiB hard frame buffer. Keep
 // headroom for JSON-RPC encoding and host-side framing, including UTF-8.
 export const ACCESS_AUDIT_MAX_BYTES = 8 * 1024 * 1024;
+export const ROW_POLICY_AUDIT_TOOL = 'inspect_ck_row_policies_by_table';
+export const ROW_POLICY_DETAILS_TOOL = 'deliver_ck_row_policy_details_for_user';
 export const ACCESS_AUDIT_ID_HEADER = 'x-data-mcp-audit-id';
 export const ACCESS_AUDIT_LIMIT_CODE = 'access_inspection_result_limit_exceeded';
 const ACCESS_AUDIT_TOOLS = new Set([
