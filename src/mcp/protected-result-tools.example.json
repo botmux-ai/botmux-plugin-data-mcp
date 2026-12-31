@@ -105,6 +105,8 @@
       "audit_ck_default_role_baseline": "metadata",
       "inspect_ck_resources_by_subject": "metadata",
       "inspect_ck_subjects_by_table": "metadata",
+      "inspect_ck_row_policies_by_table": "metadata",
+      "deliver_ck_row_policy_details_for_user": "delivery",
       "run_ck_permission_metadata_for_user": "metadata"
     }
   }

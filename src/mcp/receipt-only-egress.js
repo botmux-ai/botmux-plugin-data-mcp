@@ -1,7 +1,9 @@
 import { toolFailureReceipt } from './validation-diagnostics.js';
 import { protectedValidationWireFailure } from './protected-validation-failure.js';
 import { createHash } from 'node:crypto';
-import { ACCESS_AUDIT_LIMIT_CODE, accessAuditLimitReceipt, isAccessAuditTool } from './access-audit-response.js';
+import { ACCESS_AUDIT_LIMIT_CODE, ROW_POLICY_AUDIT_TOOL, ROW_POLICY_DETAILS_TOOL, accessAuditLimitReceipt, isAccessAuditTool } from './access-audit-response.js';
+
+import { rowPolicyMetadataReply } from './row-policy-audit-metadata.js';
 
 const CATALOG_TOOLS = new Set([
   'data_mcp_identity_probe', 'data_mcp_query_plan', 'search_metadata_snapshot',
@@ -309,6 +311,16 @@ export function receiptOnlyToolResult(name, result, caller) {
   if (CATALOG_TOOLS.has(name)) return result;
   let body;
   try { body = JSON.parse(result?.content?.[0]?.text); } catch { body = {}; }
+  if (name === ROW_POLICY_AUDIT_TOOL) {
+    return { content: [{ type: 'text', text: JSON.stringify(rowPolicyMetadataReply(body)) }] };
+  }
+  if (name === ROW_POLICY_DETAILS_TOOL) {
+    const delivery = result?._meta?.botmuxHostDelivery;
+    return {
+      content: [{ type: 'text', text: JSON.stringify({ status: delivery ? 'submitted' : 'failed' }) }],
+      ...(delivery ? { _meta: { botmuxHostDelivery: delivery } } : {}),
+    };
+  }
   if (isAccessAuditTool(name)) {
     if (body && accessAuditBody(name, body)) return { content: [result.content[0]] };
     if (body?.status === 'error' && body.error_code === ACCESS_AUDIT_LIMIT_CODE) {

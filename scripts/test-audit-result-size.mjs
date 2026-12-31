@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { ACCESS_AUDIT_MAX_BYTES, accessAuditLimitReceipt, serializeAccessAuditMessage } from '../src/mcp/access-audit-response.js';
+import { ACCESS_AUDIT_MAX_BYTES, ROW_POLICY_AUDIT_TOOL, ROW_POLICY_DETAILS_TOOL, accessAuditLimitReceipt, serializeAccessAuditMessage } from '../src/mcp/access-audit-response.js';
 
 assert.ok(process.env.DATA_MCP_TEST_ISOLATED === '1' || process.env.BOTMUX_FENCED_RUN === '1', 'isolated_test_runtime_required');
 const root = mkdtempSync(join(tmpdir(), 'synthetic-audit-result-size-'));
@@ -82,12 +82,41 @@ const payloads = {
   sample_raw_cap: rawOverflowAudit, sample_small: smallAudit,
   sample_divergent_small: smallDivergent, sample_divergent_large: largeDivergent,
 };
+// Synthetic CK policy projection and raw data. Numeric constants and handles
+// are independently constructed for the test, never taken from an audit.
+const policyFilter = "synthetic_seed IN ('VALUE_7')";
+const rule = { short_name: 'sample_policy', database: 'sample_db', table: 'sample_table',
+  is_restrictive: 0, apply_to_all: 1, apply_to_list: [], apply_to_except: ['sample_role'] };
+const rowPolicyAudit = {
+  status: 'success', scope: 'configured_cluster', execution_identity: 'caller_bound',
+  verdict: 'consistent', cross_node_compared: true, audit_id: auditId(1),
+  expected_nodes: nodes, observed_nodes: nodes, target_tables: ['sample_db.sample_table'],
+  tables: [{ database: 'sample_db', table: 'sample_table', verdict: 'consistent',
+    nodes: Object.fromEntries(nodes.map(node => [node, { exists: true, rule_count: 1, distributed_target: null }])) }],
+  differences: [],
+  node_results: Object.fromEntries(nodes.map(node => [node, [{ node, ...rule, select_filter: policyFilter }]])),
+};
+const policyMetadata = { ...rowPolicyAudit, node_results: Object.fromEntries(nodes.map(node => [
+  node, [{ node, ...rule, filter_summary: { kind: 'expression', columns: ['synthetic_seed'], same_on_all_nodes: true } }],
+])) };
+let rowPolicyRequests = 0;
 const server = createServer((req, res) => {
   const chunks = [];
   req.on('data', chunk => chunks.push(chunk));
   req.on('end', () => {
     const request = JSON.parse(Buffer.concat(chunks));
-    const body = request.target_tables ? holderAudit : payloads[request.target_roles[0]];
+    let body;
+    if (req.url === '/agent/inspect-ck-row-policies-by-table' || req.url === '/agent/deliver-ck-row-policy-details') {
+      rowPolicyRequests += 1;
+      assert.equal(request.request_user_union_id, caller.requestUserUnionId);
+      if (request.target_tables.includes('sample_db.unsafe_metadata')) body = rowPolicyAudit;
+      else if (request.target_tables.includes('sample_db.too_large')) {
+        body = { ...rowPolicyAudit, node_results: Object.fromEntries(nodes.map(node =>
+          [node, [{ node, ...rule, select_filter: policyFilter.repeat(6000) }]])) };
+      } else body = req.url.endsWith('/inspect-ck-row-policies-by-table') ? policyMetadata : rowPolicyAudit;
+    } else {
+      body = request.target_tables ? holderAudit : payloads[request.target_roles[0]];
+    }
     assert(body);
     const text = raw(body);
     res.writeHead(200, { 'content-type': 'application/json', 'x-data-mcp-audit-id': body.audit_id });
@@ -149,6 +178,44 @@ try {
   for (const mode of ['single', 'dual']) {
     const client = start(mode);
     try {
+      const policyCall = (name, target, trustedCaller, extra = {}) => client.rpc('tools/call', {
+        name, arguments: { target_tables: [target], ...extra }, _meta: { botmuxTrustedCaller: trustedCaller },
+      });
+      const allowed = { ...caller, hostCapabilities: ['result_delivery_receipt_only_v1'] };
+      const countBefore = rowPolicyRequests;
+      const policy = await policyCall(ROW_POLICY_AUDIT_TOOL, 'sample_db.sample_table', allowed);
+      assert.equal(rowPolicyRequests, countBefore + 1);
+      const publicResult = JSON.parse(policy.result.content[0].text);
+      const tools = (await client.rpc('tools/list')).result.tools.map(tool => tool.name);
+      assert(tools.includes(ROW_POLICY_AUDIT_TOOL));
+      assert.equal(tools.includes(ROW_POLICY_DETAILS_TOOL), mode === 'dual');
+      if (mode === 'dual') {
+        assert.deepEqual(publicResult, policyMetadata);
+        assert(!JSON.stringify(policy.result).includes(policyFilter));
+        assert.deepEqual(publicResult.node_results[nodes[0]][0].apply_to_except, ['sample_role']);
+        const details = await policyCall(ROW_POLICY_DETAILS_TOOL, 'sample_db.sample_table', allowed);
+        assert.deepEqual(JSON.parse(details.result.content[0].text), { status: 'submitted' });
+        assert(!JSON.stringify(details.result.content).includes(policyFilter));
+        const envelope = details.result._meta.botmuxHostDelivery;
+        assert.equal(envelope.responseKind, 'auxiliary');
+        assert(envelope.markdown.includes(policyFilter));
+        assert(envelope.markdown.includes('common_rule_nodes'));
+        const oversized = await policyCall(ROW_POLICY_DETAILS_TOOL, 'sample_db.too_large', allowed);
+        assert.match(oversized.result._meta.botmuxHostDelivery.markdown, /无法确认/);
+        assert(!oversized.result._meta.botmuxHostDelivery.markdown.includes(policyFilter));
+        const rejected = await policyCall(ROW_POLICY_DETAILS_TOOL, 'sample_db.sample_table', caller);
+        assert(!rejected.result?._meta?.botmuxHostDelivery);
+        assert.equal(rowPolicyRequests, countBefore + 3);
+        const unsafe = await policyCall(ROW_POLICY_AUDIT_TOOL, 'sample_db.unsafe_metadata', allowed);
+        assert(!JSON.stringify(unsafe.result).includes(policyFilter));
+        assert.equal(JSON.parse(unsafe.result.content[0].text).verdict, 'inconclusive');
+      } else {
+        assert.deepEqual(publicResult, rowPolicyAudit);
+      }
+      const requestsBeforeInvalid = rowPolicyRequests;
+      const rejected = await policyCall(ROW_POLICY_AUDIT_TOOL, 'sample_db.sample_table', allowed, { sql: 'SELECT 1' });
+      assert.equal(rowPolicyRequests, requestsBeforeInvalid);
+      assert(!JSON.stringify(rejected.result.content).includes(policyFilter));
       assert.deepEqual(await client.call('sample_compact'), compactAudit);
       assert.deepEqual(await client.call('sample_role', true), holderAudit);
       assert.deepEqual(await client.call('sample_divergent_small'), smallDivergent);
