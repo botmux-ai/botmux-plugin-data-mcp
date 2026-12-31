@@ -14,11 +14,16 @@ const AUDIT_FAILURES = new Map([
   ['distributed_mapping_unresolved', '无法确认分布式表的实际底表'],
 ]);
 
+const VERDICTS = new Map([
+  ['consistent', '一致'], ['inconsistent', '不一致'],
+  ['not_found', '表不存在'], ['partially_not_found', '部分表不存在'],
+]);
+
 export function rowPolicyAuditMarkdown(body) {
   const auditId = validAccessAuditId(body?.audit_id);
   const reference = auditId ? `\n审计编号 ${auditId}` : '';
   if (body?.status !== 'success' || !body.cross_node_compared ||
-      !['consistent', 'inconsistent', 'not_found'].includes(body.verdict)) {
+      !VERDICTS.has(body.verdict)) {
     const reason = AUDIT_FAILURES.get(body?.error_code) || '节点、表或规则查询未能完整核验';
     const affectedNodes = (body?.node_errors || []).map(error => error.node)
       .filter(node => /^node_[0-9]{1,3}_[0-9]{1,3}$/u.test(node));
@@ -26,7 +31,7 @@ export function rowPolicyAuditMarkdown(body) {
     return `行规则审计无法确认。\n${reason}。${nodes}${reference}`;
   }
 
-  const verdict = { consistent: '一致', inconsistent: '不一致', not_found: '表不存在' }[body.verdict];
+  const verdict = VERDICTS.get(body.verdict);
   const { node_results: nodeResults, ...audit } = body;
   const [first, ...others] = Object.values(nodeResults);
   const withoutNode = records => records.map(({ node, ...rule }) => rule);
@@ -35,7 +40,9 @@ export function rowPolicyAuditMarkdown(body) {
   const evidence = common
     ? { ...audit, common_rules: withoutNode(first), common_rule_nodes: Object.keys(nodeResults) }
     : body;
-  const header = `ClickHouse 行规则原文审计结果为**${verdict}**。本次按各节点重新读取。\n${reference}`;
+  const viewNotice = body.tables.some(table => table.view_base_tables_checked === false)
+    ? '\n结果包含普通视图或物化视图。底表的规则没有查，请直接查底表。' : '';
+  const header = `ClickHouse 行规则原文审计结果为**${verdict}**。本次按各节点重新读取。${viewNotice}${reference}`;
   const card = spacing => header + '\n\n```json\n'
     + JSON.stringify(evidence, null, spacing).replaceAll('`', '\\u0060') + '\n```';
   for (const spacing of [2, 0]) {

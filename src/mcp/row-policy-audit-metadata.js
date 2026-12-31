@@ -1,6 +1,8 @@
 import { validAccessAuditId } from './access-audit-response.js';
 
-const verdicts = new Set(['consistent', 'inconsistent', 'not_found']);
+const tableVerdicts = new Set(['consistent', 'inconsistent', 'not_found']);
+const auditVerdicts = new Set([...tableVerdicts, 'partially_not_found']);
+const objectTypes = new Set(['table', 'view', 'materialized_view']);
 const filterKinds = new Set(['none', 'always_true', 'always_false', 'expression', 'unknown']);
 const failureCodes = new Set([
   'access_audit_credential_unavailable', 'access_audit_service_unreachable',
@@ -39,10 +41,10 @@ function validRule(rule, nodes) {
 
 function validMetadata(body) {
   if (!only(body, ['status', 'verdict', 'scope', 'audit_id', 'execution_identity', 'target_tables',
-    'expected_nodes', 'observed_nodes', 'cross_node_compared', 'tables', 'node_results', 'differences'])
+    'expected_nodes', 'observed_nodes', 'cross_node_compared', 'tables', 'node_results', 'differences', 'missing_tables'])
       || !validAccessAuditId(body.audit_id)
       || body.scope !== 'configured_cluster' || body.execution_identity !== 'caller_bound'
-      || body.cross_node_compared !== true || !verdicts.has(body.verdict)
+      || body.cross_node_compared !== true || !auditVerdicts.has(body.verdict)
       || !array(body.target_tables, qualified) || !body.target_tables.length
       || !array(body.expected_nodes, nodeId) || body.expected_nodes.length < 2
       || !array(body.observed_nodes, nodeId)) return false;
@@ -55,14 +57,30 @@ function validMetadata(body) {
   const completeNodeMap = (value, accepts) => objects(value, (node, item) => nodes.has(node) && accepts(node, item))
     && Object.keys(value).length === nodes.size;
   const tableRef = item => identifier(item.database) && identifier(item.table);
+  const targets = new Set(body.target_tables);
+  const tablesValid = array(body.tables, entry =>
+    only(entry, ['database', 'table', 'nodes', 'verdict', 'view_base_tables_checked'])
+    && tableRef(entry) && tableVerdicts.has(entry.verdict)
+    && completeNodeMap(entry.nodes, (_node, state) =>
+      only(state, ['exists', 'rule_count', 'distributed_target', 'object_type'])
+      && typeof state.exists === 'boolean' && (state.exists ? count(state.rule_count) : state.rule_count === null)
+      && (state.object_type === undefined
+        || (state.exists ? objectTypes.has(state.object_type) : state.object_type === null))
+      && (state.distributed_target === null || qualified(state.distributed_target)))
+    && (Object.values(entry.nodes).some(state => ['view', 'materialized_view'].includes(state.object_type))
+      ? entry.view_base_tables_checked === false : entry.view_base_tables_checked === undefined));
+  if (!tablesValid) return false;
+  if (body.missing_tables !== undefined) {
+    const missing = new Set(body.tables.filter(entry => entry.verdict === 'not_found')
+      .map(entry => `${entry.database}.${entry.table}`).filter(table => targets.has(table)));
+    if (!array(body.missing_tables, table => missing.has(table))
+      || new Set(body.missing_tables).size !== body.missing_tables.length
+      || body.missing_tables.length !== missing.size) return false;
+  }
+  if (body.verdict === 'partially_not_found' &&
+      (!body.missing_tables?.length || body.missing_tables.length >= targets.size)) return false;
   return completeNodeMap(body.node_results, (node, rows) => array(rows, rule =>
     validRule(rule, nodes) && rule.node === node))
-    && array(body.tables, entry => only(entry, ['database', 'table', 'nodes', 'verdict'])
-      && tableRef(entry) && verdicts.has(entry.verdict)
-      && completeNodeMap(entry.nodes, (_node, state) =>
-        only(state, ['exists', 'rule_count', 'distributed_target'])
-        && typeof state.exists === 'boolean' && (state.exists ? count(state.rule_count) : state.rule_count === null)
-        && (state.distributed_target === null || qualified(state.distributed_target))))
     && array(body.differences, difference => only(difference, ['database', 'table', 'presence_or_mapping_differs', 'rules'])
       && tableRef(difference) && typeof difference.presence_or_mapping_differs === 'boolean'
       && array(difference.rules, entry => only(entry, ['rule', 'node_counts'])

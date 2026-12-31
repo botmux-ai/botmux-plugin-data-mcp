@@ -1831,7 +1831,7 @@ async function callSnapshotService(kind, caller, payload, runtimeConfig) {
     const serviceConfig = kind === 'searchSnapshot' ? hostRuntimeConfig : runtimeConfig;
     const socketPath = serviceSocketPath(serviceConfig);
     const maxBytes = isAudit ? ACCESS_AUDIT_MAX_BYTES : undefined;
-    const projection = kind === 'subjectsByTable' ? '?include_table_presence=true' : '';
+    const projection = kind === 'subjectsByTable' ? '?include_table_presence=true&include_row_policy_status=true' : '';
     response = socketPath
       ? await postJsonOverUnixSocket(socketPath, servicePath(kind) + projection, payload, serviceConfig, maxBytes)
       : await postJsonOverUrl(serviceEndpoint(kind, serviceConfig) + projection, payload, serviceConfig, maxBytes);
@@ -2365,7 +2365,7 @@ function toolSchemas() {
     },
     {
       name: 'inspect_ck_subjects_by_table',
-      description: 'List effective direct and inherited SELECT holders for explicit tables in the permission-audit data source. Check returned scope. When cluster nodes are identical, results contains the common records and node_results_omitted points to results. Fixed template. Never accepts SQL.',
+      description: 'List effective direct and inherited SELECT holders for explicit tables in the permission-audit data source. Check returned scope. When cluster nodes are identical, results contains the common records and node_results_omitted points to results. row_policy_status marks each requested object as present, absent, or unknown for applicable rules on the object, its database, and verified Distributed backing tables. For ordinary and materialized views, a rule on the view or its database yields present. Otherwise the view is unknown because its source tables were not checked. Audit those source tables directly. full_table describes the SELECT grant and does not establish access to all rows. Use the row-policy audit for assignments. Fixed template. Never accepts SQL.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2380,7 +2380,7 @@ function toolSchemas() {
     },
     ...[
       [ROW_POLICY_AUDIT_TOOL,
-        'Read-only ClickHouse row-policy audit for explicit database.table names. Includes database-wide policies and verified Distributed backing tables. Requires the caller audit allowlist and all configured nodes (at least two). In dual mode returns policy names, principals, filter summaries and comparison without filter expressions. In single mode returns full rules.'],
+        'Read-only ClickHouse row-policy audit for explicit database.table names. Includes database-wide policies and verified Distributed backing tables. Report missing_tables when present, including with a partially_not_found verdict. For views and materialized views, tell the user their source tables were not checked and should be audited directly. Requires the caller audit allowlist and all configured nodes (at least two). In dual mode returns policy names, principals, filter summaries and comparison without filter expressions. In single mode returns full rules.'],
       ...(dataMcpModelMode() === 'dual' ? [[ROW_POLICY_DETAILS_TOOL,
         'Only when the user requests original row filter expressions, independently audit the same explicitly requested tables and deliver the full rules in an auxiliary protected reply. Use the receipt to confirm delivery. Do not reread the protected message. Proceed with the ordinary final response.']] : []),
     ].map(([name, description]) => ({
