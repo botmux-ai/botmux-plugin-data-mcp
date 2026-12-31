@@ -86,8 +86,8 @@ class NumericSources:
                 if direction != 0:
                     self.add_match(match, direction)
 
-    def matches(self, match, direction, replacement=None):
-        token = match['value'] if replacement is None else replacement
+    def matches(self, match, direction):
+        token = match['value']
         text = token.replace(',', '').translate(DISPLAY_SIGNS)
         n = numeric(text)
         if n is None: return False
@@ -182,28 +182,16 @@ def mark_unmatched(text, sources, resources=(), repair=None):
             value = numeric(match['value'])
             if not computed and value is not None and abs(value) < 100: return match[0]
         sources.checked += 1
-        displayed = match[0]
-        verified = sources.matches(match, direction)
-        if not verified:
-            issue_index += 1
-            if repair and issue_index <= 32:
-                extra, proposed = repair
-                verified = extra.matches(match, direction)
-                if not verified and (new := proposed.get(str(issue_index))):
-                    old = match['value'].translate(DISPLAY_SIGNS)
-                    n, m = numeric(old.replace(',', '')), numeric(new.replace(',', ''))
-                    old_sign = old[0] if old[0] in '+-' else ''
-                    new_sign = new[0] if new[0] in '+-' else ''
-                    # Preserve the signed or unsigned form, and never cross zero.
-                    if (n is not None and m is not None
-                            and (n.compare(0) == m.compare(0))
-                            and old_sign == new_sign
-                            and extra.matches(match, direction, new)):
-                        displayed = new + (match['suffix'] or '')
-                        length_change += len(new) - len(match['value'])
-                        verified = True
-        if verified:
-            return displayed
+        if sources.matches(match, direction):
+            return match[0]
+        issue_index += 1
+        recomputed = repair.get(issue_index) if repair else None
+        if recomputed is not None:
+            displayed = numeric(match['value'].replace(',', ''))
+            if displayed is not None:
+                result = rounded(recomputed, -displayed.as_tuple().exponent, Decimal(1))
+                if result == displayed and result.is_signed() == displayed.is_signed():
+                    return match[0]
         length_change += len(UNMATCHED_MARK)
         ends.append(match.end() + length_change)
         if issue_index <= 32:
@@ -219,4 +207,4 @@ def mark_unmatched(text, sources, resources=(), repair=None):
         else: kind = 'other'
         sources.unmatched_types[kind] += 1
         return match[0] + UNMATCHED_MARK
-    return NUMBER.sub(replace, text), ends, details
+    return NUMBER.sub(replace, text), ends, details, issue_index

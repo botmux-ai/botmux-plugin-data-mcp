@@ -31,7 +31,7 @@ async function tryNumericRepair(initial, options, runTask, combineAudit, frozenE
   const budget = measuredRepairBudget(options.runtimeConfig);
   const deadlineMs = start + budget;
   let selected = initial, repairAudit = {};
-  if (draft.issues.length && budget > 0 && deadlineMs <= options.config.deadlineMs - DELIVERY_RESERVE_MS) {
+  if (!draft.truncated && draft.issues.length && budget > 0 && deadlineMs <= options.config.deadlineMs - DELIVERY_RESERVE_MS) {
     stats.attempted = true;
     try {
       const repaired = await runTask({

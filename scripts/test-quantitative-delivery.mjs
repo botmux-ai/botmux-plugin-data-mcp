@@ -80,11 +80,11 @@ const server=createServer(async(req,res)=>{
   assert(request.prompt.length < 900);
   assert(!request.prompt.includes('reply.md'));
   if (['repair_success','repair_attachment'].includes(mode)){
-   const executionScript=calculation+'pending=json.loads(Path("repair.json").read_text())\nassert set(pending)=={"issues"}\nassert pending["issues"][0]["number"]=="0.53"\nassert "合计 0.53" in pending["issues"][0]["context"]\nPath("corrections.json").write_text(json.dumps({str(pending["issues"][0]["id"]):str(total)}))\nPath("outputs/synthetic.txt").write_text("SYNTHETIC_REPAIR_FILE")\nprint(total)';
+   const executionScript=calculation+'pending=json.loads(Path("repair.json").read_text())\nassert set(pending)=={"issues"}\nissue=pending["issues"][0]\nassert issue["number"]=="5.30"\nassert "合计 5.30" in issue["context"]\nPath("outputs/synthetic.txt").write_text("SYNTHETIC_REPAIR_FILE")\nprint(str(issue["id"])+": "+str(total))';
    res.end(JSON.stringify({replyFile:'这段补算正文必须忽略。',executionScript}));return;
   }
   if(mode==='repair_worse'){
-   const executionScript=calculation+'Path("corrections.json").write_text(json.dumps({"1":str(-total)}))\nprint(-total)';
+   const executionScript=calculation+'print("1: "+str(total))\nprint("0.53")';
    res.end(JSON.stringify({replyFile:'这段补算正文也必须忽略。',executionScript}));return;
   }
   res.end(JSON.stringify({markdown:'Nothing to recompute for this fixture.'}));return;
@@ -105,7 +105,7 @@ const server=createServer(async(req,res)=>{
  if(mode==='count_missing')reply='共 9 个工作日。8 天反超。最高为 9.90。结论保留。';
  if(mode==='count_source'){executionScript=undefined;reply=`近6天记录数：${queryCountValue} 条。共 ${queryTotalValue} 行。结论保留。`;}
  if(mode==='computed')reply='合计 5.30。日均 2.65。标准差 0.55。环比 52.38%。结论保留。';
- if(['wrong','wrong_no_diagnostic','repair_success','repair_attachment','repair_worse'].includes(mode))reply='合计 0.53。结论保留。';
+ if(['wrong','wrong_no_diagnostic','repair_worse'].includes(mode))reply='合计 0.53。结论保留。';
  if(['repair_success','repair_attachment'].includes(mode))executionScript=undefined;
  if(mode==='foreign_execution')reply='合计 5.30。结论保留。';
  if(mode==='no_execution'){executionScript=undefined;reply='合计 5.30。结论保留。';}
@@ -134,7 +134,7 @@ const replies=[];
 async function run(name='deliver_query_result_for_user',gate=true,pluginHome=home,actor=caller,session='numeric-session'){
  currentGate=gate;
  const child=spawn(process.execPath,[join(plugin,'dist/mcp/server.js')],{cwd:plugin,env:fake.env({BOTMUX_PLUGIN_HOME:pluginHome,BOTMUX_SESSION_ID:session,DATA_MCP_ENV_FILE:envfile,
- DATA_MCP_SERVICE_SOCKET_PATH:'disabled',DATA_MCP_RUN_QUERY_ENDPOINT:`http://127.0.0.1:${port}/query`,DATA_MCP_RESULT_DELIVERY_READ_POLICY:'receipt-only',DATA_MCP_NUMERIC_VERIFICATION_TEST_APP_ID:gate?'cli_synthetic':'',DATA_MCP_NUMERIC_REPAIR_BUDGET_MS: gate?'10000':''}),stdio:['pipe','pipe','pipe']});
+ DATA_MCP_SERVICE_SOCKET_PATH:'disabled',DATA_MCP_RUN_QUERY_ENDPOINT:`http://127.0.0.1:${port}/query`,DATA_MCP_RESULT_DELIVERY_READ_POLICY:'receipt-only',DATA_MCP_NUMERIC_VERIFICATION_TEST_APP_ID:gate?'cli_synthetic':'',DATA_MCP_NUMERIC_REPAIR_BUDGET_MS: gate?'45000':''}),stdio:['pipe','pipe','pipe']});
  let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
  const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',code=>{try{assert.equal(code,0);assert(!err.includes(sentinel));resolve(out.trim().split('\n').map(JSON.parse));}catch(e){reject(e);}})});
  child.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{query_plan_id:'qplan_synthetic',sql:'SELECT fixture',question:'查看合成结果',requested_outputs:mode==='repair_attachment'?['analysis','document']:['analysis']},_meta:{botmuxTrustedCaller:actor}}})+'\n');

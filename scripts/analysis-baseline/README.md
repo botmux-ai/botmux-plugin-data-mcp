@@ -2,8 +2,9 @@
 
 本目录只做离线评测，不修改 dm_analysis，也不调用数据服务、宿主投递或飞书。题库 20 题，每题 3 次，严格顺序 await。使用与 MCP 服务共用的 `runResultAgent`：相同问题拼接、隔离 worker、CLI 指令、容量读取、数字核对和 seal；不另写一套分析提示。不把标准答案送给模型。
 
-评测记录的 `numericRepair` 保留补算结果、耗时和核对数。配置 `DATA_MCP_NUMERIC_REPAIR_BUDGET_MS`
-后可测量目标模型的补算耗时。调整预算后应开始一轮新评测。
+评测记录的 `numericRepair` 保留补算结果、耗时和核对数。仅在独立评测配置中设置
+`DATA_MCP_NUMERIC_REPAIR_BUDGET_MS=45000`，使用 45 秒试验预算。缺省关闭补算。
+补算按序号验证首稿已有数字，只去掉确认无误的标注。调整预算后应开始一轮新评测。
 
 ## 合成依据与覆盖
 

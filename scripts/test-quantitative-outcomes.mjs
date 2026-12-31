@@ -59,14 +59,14 @@ async function scenario(mode,extra={}){
 async function repairScenario(mode) {
  const resourceUrls=['https://synthetic.invalid/id/54321.09'];
  const chart='```vega-lite\n{"data":{"values":[{"x":1,"y":54321.09}]},"mark":"line","encoding":{"x":{"field":"x","type":"quantitative"},"y":{"field":"y","type":"quantitative"}}}\n```';
- const candidate='已核对 1.25、1.25。未匹配值 54321.09。原结论保留。\n\n'+resourceUrls[0]+'\n\n'+chart;
+ const candidate='已核对 1.25、1.25。未匹配值 54321.09。原结论保留。\n\n'+resourceUrls[0]+'\n\n'+chart+(mode==='truncated'?'\n'+'字'.repeat(50000):'');
  const initial=await verifyQuantitativeCandidate({candidate,envelope,source,files:[],trustedResourceUrls:resourceUrls,deadlineMs:Date.now()+20000});
  const repairContext={ ...initial.privateVerification,candidate,files:[],resourceUrls,evidence:{outputs:[]} };
  Object.defineProperty(initial,'privateNumericRepairContext',{value:repairContext});
- const taskId=randomUUID(), deadlineMs=Date.now()+(mode==='skip'?1000:30000);
+ const taskId=randomUUID(), deadlineMs=Date.now()+(mode==='skip'?1000:60000);
  let calls=0;
  const run=createQuantitativeTaskRunner({taskOptions:{numericVerification:true,config:{deadlineMs},taskId,
-   runtimeConfig:{value:key=>key==='DATA_MCP_NUMERIC_REPAIR_BUDGET_MS'&&mode!=='budget_unset'?'10000':undefined},
+   runtimeConfig:{value:key=>key==='DATA_MCP_NUMERIC_REPAIR_BUDGET_MS'&&mode!=='budget_unset'?'45000':undefined},
    envelope,executeHostTool(){throw Error('not available inside repair');}},combineAudit:combine,checkTime() {},
   runTask:async options=>{
    calls++;
@@ -80,25 +80,27 @@ async function repairScenario(mode) {
    if(mode==='timeout')throw Error('result_agent_timeout');
    if(mode==='provider_timeout')throw Error('result_agent_model_request_timeout');
    if(mode==='failed')throw Error('SYNTHETIC_REPAIR_ERROR_PAYLOAD');
+   const repairOutput = ({
+    verified_original:'1: 54321.09', late:'1: 54321.09', magnitude:'1: 3.75',
+    unprinted:'54321.09', wrong_issue:'2: 54321.09', duplicate_key:'1: 54321.09\n1: 54321.09',
+   })[mode];
    const verified = await verifyQuantitativeCandidate({candidate,envelope,source,files:[],trustedResourceUrls:resourceUrls,deadlineMs: options.config.deadlineMs,
-    draftStage:'repair',executionSources:{commandCount:1}, repairOutputs:[['verified_original','late'].includes(mode)?'54321.09':'3.75'],
-    corrections:mode==='magnitude'?'{"1":"3.75"}':mode==='unprinted'?'{"1":"2.50"}':mode==='duplicate_key'?'{"1":"3.75","1":"3.75"}':undefined});
+    draftStage:'repair',executionSources:{commandCount:1}, repairOutputs:[repairOutput]});
    if(mode==='late') Date.now=()=>options.config.deadlineMs;
    return verified;
   }});
  const now=Date.now;
  let result;
  try{result=await run({});}finally{Date.now=now;}
- const corrected=mode==='magnitude'||mode==='verified_original';
- const expected=mode==='magnitude'?candidate.replace('54321.09','3.75'):candidate;
- assert.equal(result.markdown,corrected?expected:initial.markdown);
- assert.equal(calls,['skip','budget_unset'].includes(mode)?1:2);
+ const confirmed=mode==='verified_original';
+ assert.equal(result.markdown,confirmed?candidate:initial.markdown);
+ assert.equal(calls,['skip','budget_unset','truncated'].includes(mode)?1:2);
  assert.equal(result.audit.numericRepair.attempted,calls===2);
  assert.equal(result.audit.numericRepair.before,1);
  const outcomes={skip:'skipped',budget_unset:'skipped',timeout:'timeout',provider_timeout:'timeout',late:'timeout',failed:'failed',
-  magnitude:'applied',verified_original:'applied',unprinted:'not_applied',duplicate_key:'not_applied'};
+  magnitude:'not_applied',verified_original:'applied',unprinted:'not_applied',wrong_issue:'not_applied',duplicate_key:'not_applied',truncated:'skipped'};
  const outcome=outcomes[mode];
- assert.equal(result.audit.numericRepair.after,['applied','not_applied'].includes(outcome)?corrected?0:1:null);
+ assert.equal(result.audit.numericRepair.after,['applied','not_applied'].includes(outcome)?confirmed?0:1:null);
  store.audit(identity,randomUUID(),'',null,'result_agent_succeeded',Date.now(),result.audit);
  const persisted=JSON.parse(readFileSync(store.auditPath,'utf8').trim().split('\n').at(-1)).numeric_verification.numericRepair;
  assert.equal(persisted.outcome,outcome);
@@ -110,6 +112,6 @@ async function repairScenario(mode) {
 try{
  for(const mode of modes)await scenario(mode);
  await scenario('request_failed',{effects:true});await scenario('request_timeout',{expire:true});
- for(const mode of ['skip','budget_unset','timeout','provider_timeout','late','failed','magnitude','verified_original','unprinted','duplicate_key'])await repairScenario(mode);
+ for(const mode of ['skip','budget_unset','timeout','provider_timeout','late','failed','magnitude','verified_original','unprinted','wrong_issue','duplicate_key','truncated'])await repairScenario(mode);
  console.log('result-task outcomes: valid/partial/invalid, model request failure/local timeout, total timeout/cancel/auth/generic/verifier failures, unknown effects and expiry; result + persisted audit and bounded processing retries passed');
 }finally{rmSync(root,{recursive:true,force:true});}

@@ -137,16 +137,47 @@ class NumericExecutionCheck(unittest.TestCase):
             self.assertEqual(check(body, [str(-points / 100)])['unmatched_count'], 1)
             self.assertEqual(check(f'占比 {points}%。', [str(points)])['unmatched_count'], 1)
 
-    def test_repair_keeps_unsigned_direction_and_explicit_sign(self):
-        first, adjusted = 17 * 13, 19 * 13
-        body = f'减少 {first} 笔，另有 {first} 笔待确认。'
-        proposed = json.dumps({'1': str(adjusted), '2': str(adjusted)})
-        correct = check(body, repair_outputs=[f'减少 {adjusted} 笔'], corrections=proposed)
-        self.assertIn(f'减少 {adjusted} 笔，另有 {adjusted} 笔', correct['markdown'])
-        opposite = check(body, repair_outputs=[f'增加 {adjusted} 笔'], corrections=proposed)
-        self.assertIn(f'减少 {first}（未核对） 笔', opposite['markdown'])
-        signed = check(f'差额 -{first} 笔。', repair_outputs=[str(adjusted)], corrections=proposed)
-        self.assertIn(f'-{first}（未核对）', signed['markdown'])
+    def test_hourly_recheck_does_not_replace_correct_count_with_total(self):
+        # Same synthetic hourly fixture as the standard evaluation, derived independently.
+        hours = [0, 1, 3, 4, 6, 7]
+        counts = [110 + 23 * i for i in range(len(hours))]
+        envelope = {'manifest': {'columns': ['count']}, 'rows': [{'count': n} for n in counts]}
+        period_count, total = max(hours) + 1, sum(counts)
+        body = f'总计来自 {period_count} 个补零后小时的数量之和。'
+        result = check(body, envelope=envelope, repair_outputs=[f'1: {total}\n{period_count}'])
+        self.assertEqual(result['unmatched_count'], 1)
+        self.assertIn(f'{period_count}（未核对） 个', result['markdown'])
+        self.assertNotIn(f'{total} 个', result['markdown'])
+
+    def test_recheck_uses_only_the_matching_issue_id(self):
+        groups, amount = 3 ** 3, 31 * 7
+        body = f'共 {groups} 组，合计 {amount} 元。'
+        swapped = check(body, repair_outputs=[f'1: {amount}\n2: {groups}'])
+        self.assertEqual(swapped['unmatched_count'], 2)
+        self.assertEqual(swapped['markdown'], check(body)['markdown'])
+        one = check(body, repair_outputs=[f'2: {amount}\n{groups}'])
+        self.assertEqual(one['unmatched_count'], 1)
+        self.assertIn(f'共 {groups}（未核对） 组，合计 {amount} 元。', one['markdown'])
+        self.assertEqual(check(body, repair_outputs=[f'2: {amount}\n1: {groups}'])['markdown'], body)
+
+    def test_recheck_keeps_display_precision_unit_and_sign(self):
+        body = '下降 3.00 个百分点，差额 −4.00 元。'
+        verified = check(body, repair_outputs=['1: 3.004\n2: -4.001'])
+        self.assertEqual(verified['markdown'], body)
+        for output in ['1: 0.03004\n2: 4.001', '1: 3.005\n2: -4.005', '1: 3.004 pp\n2: -4.001 元']:
+            self.assertEqual(check(body, repair_outputs=[output])['markdown'], check(body)['markdown'])
+
+    def test_recheck_conflicting_and_missing_ids_leave_original_marks(self):
+        body = '合计 87654.32 元。'
+        missing = check(body)
+        for outputs in [['87654.32'], ['1: 87654.32', '1: 87654.32'], ['1: text\n1: 87654.32'], ['33: 87654.32']]:
+            self.assertEqual(check(body, repair_outputs=outputs)['markdown'], missing['markdown'])
+
+    def test_recheck_prose_does_not_remove_chart_notice(self):
+        body = '合计 87654.32 元。'
+        result = check(body, repair_outputs=['1: 87654.32'], raster_chart=True)
+        self.assertEqual(result['unmatched_count'], 0)
+        self.assertEqual(result['markdown'], body + '\n\n图片数据未经程序核对。')
 
     def test_number_marking_never_rewrites_urls_or_attachment_names(self):
         link = '[参考 87654.32](https://synthetic.invalid/report/76543.21?count=12345)'
