@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import sys
-from light_numbers import CHART, NUMBER, UNMATCHED_MARK, NumericSources, mark_unmatched, numeric
+from light_numbers import CHART, NUMBER, UNMATCHED_MARK, NumericSources, ResultCounts, mark_unmatched, numeric
 
 POLICY = 'numeric-source-v3'
 
@@ -82,8 +82,9 @@ def verify(request):
     if fallback:
         text = source_table(envelope)
     has_chart = CHART.search(text) is not None
+    counts = ResultCounts(envelope)
     text, marker_ends, details, initially_unmatched = mark_unmatched(
-        text, sources, request.get('resource_urls', []), repair)
+        text, sources, request.get('resource_urls', []), repair, counts)
     unmatched = len(marker_ends)
     errors = [{'kind': 'narrative', 'code': 'unbound_quantitative_text'}] if unmatched else []
     if fallback: errors.append({'kind': 'candidate', 'code': 'no_deliverable_content'})
@@ -113,7 +114,7 @@ def verify(request):
     visible = sum(end <= len(final_body) for end in marker_ends)
     details = [detail for detail, end in zip(details, marker_ends) if end <= len(final_body)] if not repair_outputs else []
     text = final_body + (TRUNCATED if input_cut or output_cut else '') + footer(visible)
-    kinds = (['source'] if source_count else []) + (['execution'] if request.get('execution_outputs') or repair else [])
+    kinds = (['source'] if source_count or counts.used else []) + (['execution'] if request.get('execution_outputs') or repair else [])
     # Record the numbered evidence separately from the pool used for first-pass matching.
     audited_values = sources.values.union(repair.values()) if repair else sources.values
     digest = hashlib.sha256('\n'.join(str(v) for v in sorted(audited_values)).encode()).hexdigest()

@@ -252,7 +252,48 @@ class NumericExecutionCheck(unittest.TestCase):
         for count in [0, 3 * 3]:
             single = {'manifest': {'columns': ['count']}, 'rows': [{'count': count}]}
             self.assertEqual(check(f'共 {count} 行。', envelope=single)['unmatched_count'], 0)
-            self.assertEqual(check(f'共 {count} 行。', envelope=empty)['unmatched_count'], 1)
+            self.assertEqual(check(f'共 {count} 行。', envelope=empty)['unmatched_count'], int(count != 0))
+
+    def test_returned_rows_and_text_groups_are_count_only_evidence(self):
+        # Independent grid: six groups, each with six rows. Metrics stay disjoint from all counts.
+        width = 2 * 3
+        rows = [{'category': chr(65 + i // width), 'amount': 1000 + 11 * i} for i in range(width ** 2)]
+        envelope = {'manifest': {'columns': [{'name': 'category', 'type': 'String'},
+                                            {'name': 'amount', 'type': 'UInt64'}]}, 'rows': rows}
+        for body in [f'共 {len(rows)} 条记录，分为 {width} 个分组。', f'共 {width} 个组。']:
+            with self.subTest(body=body):
+                self.assertEqual(check(body, envelope=envelope)['markdown'], body)
+        small = {**envelope, 'rows': rows[:2]}
+        self.assertEqual(check('展示 2 行结果。', envelope=small)['markdown'], '展示 2 行结果。')
+        bad = f'共 {width} 行，分为 {len(rows)} 个分组，金额 {width}.00 元，占比 {len(rows)}%。'
+        self.assertEqual(check(bad, envelope=envelope)['unmatched_count'], 4)
+        self.assertEqual(check(f'删除 {len(rows)} 行。', envelope=envelope)['unmatched_count'], 1)
+        partial = {**small, 'manifest': {**envelope['manifest'], 'truncated': True}}
+        self.assertEqual(check('返回 2 行结果。', envelope=partial)['unmatched_count'], 0)
+        self.assertEqual(check('共 2 条记录。', envelope=partial)['unmatched_count'], 1)
+
+    def test_group_count_matches_the_named_dimension(self):
+        rows = [{'area': chr(65 + i // 2), 'category': chr(65 + i % 2)} for i in range(6)]
+        columns = [{'name': name, 'type': 'String'} for name in rows[0]]
+        manifest = {'columns': columns, 'context': {'grouping_columns': ['sample.area', '`category`']}}
+        envelope = {'manifest': manifest, 'rows': rows}
+        self.assertEqual(check('按 area 看有 3 个分组。', envelope=envelope)['unmatched_count'], 0)
+        self.assertEqual(check('按 category 看有 3 个分组。', envelope=envelope)['unmatched_count'], 1)
+        self.assertEqual(check('共 3 个分组。', envelope=envelope)['unmatched_count'], 1)
+        missing = {**envelope, 'rows': [*rows[:-1], {**rows[-1], 'category': None}]}
+        self.assertEqual(check('按 category 看有 3 个分组。', envelope=missing)['unmatched_count'], 1)
+        numeric_rows = [{'bucket': 97 + 6 * (i // 2)} for i in range(6)]
+        numeric_manifest = {'columns': [{'name': 'bucket', 'type': 'UInt64'}],
+                            'context': {'grouping_columns': ['sample.bucket']}}
+        self.assertEqual(check('共 3 个分组。', envelope={'manifest': numeric_manifest, 'rows': numeric_rows})
+                         ['unmatched_count'], 0)
+
+    def test_row_count_keeps_numbered_recheck_indices_stable(self):
+        body = f'返回 {len(ROWS)} 条记录，合计 87654.32 元。'
+        first = check(body)
+        self.assertEqual(first['unmatched_details'][0]['number'], '87654.32 元')
+        self.assertEqual(len(first['unmatched_details']), 1)
+        self.assertEqual(check(body, repair_outputs=['1: 87654.32'])['markdown'], body)
 
     def test_notice_only_reports_unmatched_values_and_unchecked_charts(self):
         result = check('已算值 4.00。错值 76543.21。', ['4'], raster_chart=True)

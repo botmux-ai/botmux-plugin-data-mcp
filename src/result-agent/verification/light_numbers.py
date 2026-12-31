@@ -5,6 +5,7 @@ presence, never proof of its label, unit, date, scope or interpretation.
 """
 from bisect import bisect_left
 import decimal
+import math
 import re
 import unicodedata
 from decimal import Decimal, localcontext
@@ -148,7 +149,71 @@ def computed_description(text, match):
                 or re.search(r'(?:最高|最低|最大|最小|超过|高于|低于|多于|少于|领先|落后|反超|[\u4e00-\u9fff]{1,12}数)(?:值|为|是|达到|约|了|：|:|[ \t]){0,8}$', before))
 
 
-def mark_unmatched(text, sources, resources=(), repair=None):
+COUNT_BOUNDARY = r'(?=$|[ \t，。！？；、：,:.;!?）)\r\n])'
+ROW_COUNT_UNIT = re.compile(r'(?:条[ \t]*记录|行[ \t]*(?:结果|记录|明细|数据)|行' + COUNT_BOUNDARY + ')')
+GROUP_COUNT_UNIT = re.compile(r'个[ \t]*(?:分组(?!字段|维度|键|条件)|组' + COUNT_BOUNDARY + ')')
+COUNT_QUALIFIER = re.compile(r'(?:第|前|top|至少|至多|超过|少于|多于|新增|减少|删除|排除|缺失|跳过)[ \t]*$', re.I)
+TEXT_DIMENSION = re.compile(r'\b(?:string|text|varchar|char|fixedstring|enum[0-9]*)\b', re.I)
+
+
+class ResultCounts:
+    """Structural counts of the supplied rows, separate from numeric value evidence."""
+
+    def __init__(self, envelope):
+        self.rows = envelope['rows']
+        self.manifest = envelope['manifest']
+        self.partial = (self.manifest.get('truncated') is True or self.manifest.get('truncation_uncertain') is True
+                        or self.manifest.get('row_count', len(self.rows)) != len(self.rows)
+                        or (type(self.manifest.get('rows_before_limit_at_least')) is int
+                            and self.manifest['rows_before_limit_at_least'] > len(self.rows)))
+        self.groups = None
+        self.used = False
+
+    def group_counts(self):
+        columns = {column['name']: column for column in self.manifest.get('columns', [])
+                   if isinstance(column, dict) and isinstance(column.get('name'), str)}
+        groupings = (self.manifest.get('context') or {}).get('grouping_columns', [])
+        grouped = {name.rsplit('.', 1)[-1].strip('`"') for name in groupings}
+        dimensions = grouped if groupings else {name for name, col in columns.items()
+                                                 if TEXT_DIMENSION.search(str(col.get('type', '')))}
+        counts = {}
+        for name in dimensions:
+            values = set()
+            for row in self.rows:
+                value = row.get(name)
+                if (not isinstance(value, (str, int, float, bool))
+                        or isinstance(value, float) and not math.isfinite(value)
+                        or not groupings and (not isinstance(value, str) or not value.strip()
+                                              or NUMBER.fullmatch(value.strip()))):
+                    break
+                values.add((type(value), value))
+            else:
+                if values:
+                    counts[name] = len(values)
+                    continue
+            counts[name] = None
+        return counts
+
+    def matches(self, text, match):
+        token = match['value']
+        if match['suffix'] or not re.fullmatch(r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)', token): return False
+        after = text[match.end():match.end() + 64].lstrip(' \t*_`')
+        row_unit = ROW_COUNT_UNIT.match(after)
+        if not row_unit and (self.partial or not GROUP_COUNT_UNIT.match(after)): return False
+        before = re.split(r'[。！？；\n|]', text[max(0, match.start() - 64):match.start()])[-1]
+        before = re.sub(r'[*_`]', '', before)
+        if COUNT_QUALIFIER.search(before): return False
+        number = numeric(token.replace(',', ''))
+        if row_unit:
+            scoped = re.search(r'(?:返回|查询结果|本次结果)[^\n，。；,;]*$', before) or re.match(r'行[ \t]*结果', after)
+            return (not self.partial or scoped) and number == len(self.rows)
+        if self.groups is None: self.groups = self.group_counts()
+        named = {size for name, size in self.groups.items()
+                 if re.search(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])', before)}
+        return (named or set(self.groups.values())) == {number}
+
+
+def mark_unmatched(text, sources, resources=(), repair=None, counts=None):
     """Mark only the unmatched token and keep an internal, bounded repair list."""
     # Dates and protocol references are metadata. Resource strings have already
     # passed the caller's URL allowlist and must not be rewritten bytewise.
@@ -183,6 +248,9 @@ def mark_unmatched(text, sources, resources=(), repair=None):
             if not computed and value is not None and abs(value) < 100: return match[0]
         sources.checked += 1
         if sources.matches(match, direction):
+            return match[0]
+        if counts is not None and not currency and direction is None and counts.matches(text, match):
+            counts.used = True
             return match[0]
         issue_index += 1
         recomputed = repair.get(issue_index) if repair else None
