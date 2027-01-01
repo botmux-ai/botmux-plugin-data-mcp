@@ -1,0 +1,247 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HELPER = fileURLToPath(new URL('./protected-program.py', import.meta.url));
+const SANDBOX = '/usr/bin/sandbox-exec';
+const ENV = { PATH: '/usr/bin:/bin', LANG: 'C' };
+const MAX_INPUT_FILES = 64;
+const MAX_OUTPUT_FILES = 6;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+const MAX_DIAGNOSTIC_BYTES = 128 * 1024;
+// Defaults fit a report that waits for several queries. The host may lower or
+// raise them per application up to the ceilings below.
+const DEFAULT_MEMORY_KIB = 1024 * 1024;
+const DEFAULT_CPU_SECONDS = 300;
+const DEFAULT_DURATION_MS = 10 * 60_000;
+const MAX_MEMORY_KIB = 2 * 1024 * 1024;
+const MAX_CPU_SECONDS = 20 * 60;
+const MAX_DURATION_MS = 20 * 60_000;
+const MAX_PROCESSES = 32;
+
+function fail(code) {
+  return new Error('protected_program_' + code);
+}
+
+function checkLive(deadline, signal) {
+  if (signal?.aborted) throw fail('cancelled');
+  if (Date.now() >= deadline) throw fail('timeout');
+}
+
+function relativePath(value) {
+  return typeof value === 'string' && value.length <= 512 && !/[\\\x00-\x1f\x7f]/u.test(value)
+    && value.split('/').every(part => part && part !== '.' && part !== '..' && Buffer.byteLength(part) <= 180);
+}
+
+function validatePaths({ files, entry, args, outputNames }) {
+  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_INPUT_FILES
+    || new Set(files).size !== files.length || !files.every(relativePath)
+    || !files.includes(entry) || !entry.endsWith('.py')
+    || !Array.isArray(args) || args.length > 64 || args.some(arg => typeof arg !== 'string' || arg.includes('\0'))
+    || Buffer.byteLength(JSON.stringify(args)) > 32 * 1024
+    || !Array.isArray(outputNames) || outputNames.length > MAX_OUTPUT_FILES || new Set(outputNames).size !== outputNames.length
+    || !outputNames.every(name => relativePath(name) && !name.includes('/'))) throw fail('invalid_input');
+}
+
+function trustedPython(python, deadline, signal) {
+  checkLive(deadline, signal);
+  if (typeof python !== 'string' || !isAbsolute(python)) throw fail('runtime_unavailable');
+  try {
+    const binary = realpathSync(python);
+    // Resolve the venv layout from the configured path without running site
+    // initialization, .pth files or sitecustomize outside the sandbox.
+    const result = execFileSync(binary, ['-IBS', HELPER, 'probe', python], {
+      env: ENV, encoding: 'utf8', timeout: Math.max(1, Math.min(2_000, deadline - Date.now())),
+      maxBuffer: 8192, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const [prefix, standard, ...packages] = JSON.parse(result);
+    const packageRoots = [...new Set(packages.filter(path => path && existsSync(path)).map(path => realpathSync(path)))];
+    // A framework installation needs its version directory to load libpython.
+    const framework = prefix.includes('/Python.framework/Versions/') ? [prefix] : [];
+    const roots = [...new Set([standard, ...framework, ...packageRoots].map(path => realpathSync(path)))];
+    if (roots.some(path => path.split('/').length < 4 || ['/private/var', '/private/tmp', '/usr/local'].includes(path))) {
+      throw fail('runtime_unavailable');
+    }
+    const frameworkBinary = join(prefix, 'Resources', 'Python.app', 'Contents', 'MacOS', 'Python');
+    // Launch the framework executable directly. The command-line stub would
+    // need to exec a second binary after the sandbox has been installed.
+    const executable = framework.length && existsSync(frameworkBinary) ? realpathSync(frameworkBinary) : binary;
+    return { binary, executable, roots, packages: packageRoots };
+  } catch {
+    throw fail('runtime_unavailable');
+  }
+}
+
+function snapshot(binary, source, destination, files, deadline, signal, kind) {
+  checkLive(deadline, signal);
+  if (files.length === 0) return [];
+  try {
+    return JSON.parse(execFileSync(binary, ['-IBS', HELPER, 'snapshot'], {
+      input: JSON.stringify({
+        source, destination, files, maxBytes: MAX_TOTAL_BYTES, maxFileBytes: MAX_FILE_BYTES,
+        optional: kind === 'output',
+      }),
+      env: ENV, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()),
+      maxBuffer: 64 * 1024, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'],
+    }));
+  } catch {
+    checkLive(deadline, signal);
+    throw fail(kind === 'input' ? 'invalid_input' : 'invalid_output');
+  }
+}
+
+function sandboxProfile(runtime, { work, output, input, control }) {
+  const quote = JSON.stringify;
+  const system = ['/System/Library', '/usr/lib', '/usr/share/locale', '/private/var/db/dyld'];
+  const timezones = ['/usr/share/zoneinfo', '/usr/share/zoneinfo.default', '/private/var/db/timezone'];
+  const reads = [...new Set([...system, ...runtime.roots, input])];
+  const helper = realpathSync(HELPER);
+  const ancestors = [...reads, ...timezones, runtime.executable, work, output, helper];
+  return [
+    '(version 1)',
+    '(deny default)',
+    '(allow syscall*)',
+    '(allow mach-bootstrap)',
+    '(import "dyld-support.sb")',
+    // System APIs such as syslog, pasteboard, and helper daemons must never be
+    // reachable. Do not import system.sb or grant generic Mach lookup.
+    '(deny network*)',
+    '(deny mach-lookup mach-register)',
+    '(deny file-write-flags)',
+    // Children stay in the supervised process group, so it can be measured and
+    // retired as a whole. Only the runtime itself can be executed.
+    '(allow process-fork)',
+    '(deny syscall-unix (syscall-number SYS_setsid SYS_setpgid SYS_posix_spawn))',
+    '(allow signal (target same-sandbox))',
+    '(deny process-info* (target others))',
+    '(allow sysctl-read (sysctl-name-prefix "hw."))',
+    '(allow sysctl-read (sysctl-name "kern.ostype" "kern.osrelease" "kern.version" "kern.hostname"))',
+    `(allow file-read-metadata file-test-existence ${ancestors.map(path => `(path-ancestors ${quote(path)})`).join(' ')})`,
+    `(allow process-exec (literal ${quote(runtime.executable)}))`,
+    `(allow file-read* file-map-executable (literal ${quote(runtime.executable)}) (literal ${quote(helper)}))`,
+    '(allow file-read* (literal "/dev/null") (literal "/dev/urandom") (literal "/private/etc/localtime"))',
+    '(allow file-write-data (literal "/dev/null"))',
+    '(allow file-read-metadata (literal "/etc") (literal "/var"))',
+    `(allow file-read* (literal ${quote(control)}))`,
+    ...reads.map(path => `(allow file-read* file-map-executable (subpath ${quote(path)}))`),
+    ...timezones.map(path => `(allow file-read* (subpath ${quote(path)}))`),
+    ...[work, output].map(path => `(allow file-read* file-write-create file-write-data file-write-unlink (subpath ${quote(path)}))`),
+  ].join('\n');
+}
+
+function execute(runtime, root, paths, deadline, signal, memoryKiB) {
+  checkLive(deadline, signal);
+  const launch = join(root, 'launch.json');
+  writeFileSync(launch, JSON.stringify({
+    command: [SANDBOX, '-p', sandboxProfile(runtime, paths), runtime.executable, '-IBS', HELPER, 'run', paths.control],
+    deadlineMs: deadline, root, memoryKiB, maxProcesses: MAX_PROCESSES,
+  }), { flag: 'wx', mode: 0o400 });
+  const hostTimezone = process.env.TZ;
+  const timezone = hostTimezone && hostTimezone.split('/').every(part => /^[A-Za-z0-9_+-][A-Za-z0-9_+.-]*$/u.test(part))
+    ? { TZ: hostTimezone } : {};
+  return new Promise((resolve, reject) => {
+    const child = spawn(runtime.binary, ['-IBS', HELPER, 'supervise', launch, String(process.pid)], {
+      cwd: paths.work,
+      env: { ...ENV, ...timezone, HOME: paths.work, TMPDIR: paths.work, BOTMUX_PROGRAM_OUTPUT_DIR: paths.output },
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+      detached: true,
+    });
+    const buffers = { stdout: [], stderr: [] };
+    let control = '';
+    let bytes = 0;
+    let stopped;
+    const stop = reason => {
+      stopped ??= reason;
+      child.stdin.end();
+    };
+    const abort = () => stop('cancelled');
+    const deadlineTimer = setTimeout(() => stop('timeout'), Math.max(1, deadline - Date.now()));
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    for (const [key, chunks] of Object.entries(buffers)) {
+      child[key].on('data', chunk => {
+        if (stopped) return;
+        bytes += chunk.length;
+        if (bytes > MAX_DIAGNOSTIC_BYTES) stop('diagnostic_limit');
+        else chunks.push(chunk);
+      });
+    }
+    child.stdin.on('error', () => {});
+    child.stdio[3].setEncoding('utf8').on('data', chunk => {
+      if (control.length + chunk.length > 128) stop('runtime_unavailable');
+      else control += chunk;
+    });
+    child.once('error', () => stop('runtime_unavailable'));
+    child.once('close', supervisorStatus => {
+      clearTimeout(deadlineTimer);
+      signal?.removeEventListener('abort', abort);
+      if (stopped) return reject(fail(stopped));
+      if (Date.now() >= deadline) return reject(fail('timeout'));
+      let result;
+      try { result = JSON.parse(control); } catch { return reject(fail('runtime_unavailable')); }
+      if (['cancelled', 'timeout', 'memory_limit', 'process_limit', 'monitor_failed', 'cleanup_failed', 'runtime_unavailable'].includes(result.error)) {
+        return reject(fail(result.error));
+      }
+      if (supervisorStatus !== 0 || !Number.isInteger(result.status)) return reject(fail('runtime_unavailable'));
+      resolve({
+        status: result.status,
+        stdout: Buffer.concat(buffers.stdout).toString('utf8'),
+        stderr: Buffer.concat(buffers.stderr).toString('utf8'),
+      });
+    });
+  });
+}
+
+// Host-only seam. The caller must authorize sourceRoot for this invocation
+// before calling. Returned diagnostics and bytes remain in the protected host.
+// Artifacts are file snapshots; final content policy belongs to delivery.
+export async function runProtectedProgram({
+  sourceRoot, files, entry, args = [], outputNames = [], python,
+  deadlineMs, signal, scratchRoot = tmpdir(), memoryKiB = DEFAULT_MEMORY_KIB, cpuSeconds = DEFAULT_CPU_SECONDS,
+  durationMs = DEFAULT_DURATION_MS,
+}) {
+  if (process.platform !== 'darwin' || !existsSync(SANDBOX)) throw fail('runtime_unavailable');
+  if (!Number.isSafeInteger(deadlineMs) || typeof sourceRoot !== 'string' || !isAbsolute(sourceRoot)
+    || !Number.isSafeInteger(memoryKiB) || memoryKiB < 1 || memoryKiB > MAX_MEMORY_KIB
+    || !Number.isSafeInteger(cpuSeconds) || cpuSeconds < 1 || cpuSeconds > MAX_CPU_SECONDS
+    || !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > MAX_DURATION_MS) throw fail('invalid_input');
+  validatePaths({ files, entry, args, outputNames });
+  const deadline = Math.min(Date.now() + durationMs, deadlineMs);
+  const runtime = trustedPython(python, deadline, signal);
+  const root = mkdtempSync(join(realpathSync(scratchRoot), 'protected-program-'));
+  const paths = {
+    input: join(root, 'input'), work: join(root, 'work'),
+    output: join(root, 'output'), control: join(root, 'control.json'),
+  };
+  try {
+    for (const path of [paths.input, paths.work, paths.output]) mkdirSync(path, { mode: 0o700 });
+    const programFiles = snapshot(runtime.binary, sourceRoot, paths.input, files, deadline, signal, 'input');
+    writeFileSync(paths.control, JSON.stringify({
+      entry: join(paths.input, entry), input: paths.input, args, packages: runtime.packages,
+      cpuSeconds, maxFileBytes: MAX_FILE_BYTES,
+    }), { flag: 'wx', mode: 0o400 });
+    const result = await execute(runtime, root, paths, deadline, signal, memoryKiB);
+    checkLive(deadline, signal);
+    const artifacts = [];
+    if (result.status === 0 && outputNames.length > 0) {
+      const collected = join(root, 'collected');
+      mkdirSync(collected, { mode: 0o700 });
+      for (const file of snapshot(runtime.binary, paths.output, collected, outputNames, deadline, signal, 'output')) {
+        artifacts.push({ name: file.name, bytes: readFileSync(join(collected, file.name)) });
+      }
+    }
+    return { ...result, programFiles, artifacts };
+  } finally {
+    try { rmSync(root, { recursive: true, force: true }); }
+    catch {
+      try {
+        execFileSync(runtime.binary, ['-IBS', HELPER, 'discard', root], {
+          env: ENV, timeout: 2_000, killSignal: 'SIGKILL', stdio: 'ignore',
+        });
+      } catch { throw fail('cleanup_failed'); }
+    }
+  }
+}

@@ -23,6 +23,7 @@ mkdirSync(temp);
 const passthrough = [
   'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
   'LANG', 'LC_ALL', 'CI', 'GITHUB_ACTIONS',
+  'PROTECTED_PROGRAM_TEST_PYTHON',
 ];
 const env = Object.fromEntries(passthrough.flatMap(key =>
   typeof process.env[key] === 'string' ? [[key, process.env[key]]] : []));

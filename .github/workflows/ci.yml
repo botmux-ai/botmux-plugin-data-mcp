@@ -32,10 +32,18 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Install Python test dependencies
         run: python3 -m pip install --disable-pip-version-check --index-url https://pypi.org/simple --requirement scripts/requirements-test.txt
+
+      - name: Prepare protected program Python
+        if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/protected-program-python"
+          result_python="$RUNNER_TEMP/protected-program-python/bin/python3"
+          "$result_python" -m pip install --disable-pip-version-check --index-url https://pypi.org/simple --requirement scripts/requirements-test.txt pandas matplotlib
+          echo "PROTECTED_PROGRAM_TEST_PYTHON=$result_python" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
