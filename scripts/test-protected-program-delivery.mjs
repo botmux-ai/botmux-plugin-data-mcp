@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -381,4 +381,45 @@ book.save(os.path.join(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'report.xlsx'))
       ws.script(book(formula));
       assert.match(delivery(await api.submit({ output_files: ['report.xlsx'] })).markdown, /^程序结果无法投递/u);
     }
+  });
+
+test('common report libraries and file copies work in the sandbox',
+  { skip: process.platform !== 'darwin' || !process.env.PROTECTED_PROGRAM_TEST_PYTHON }, async t => {
+    const ws = workspace(t);
+    ws.script(`import os
+import shutil
+import stat
+import sys
+import pandas as pd
+out = os.environ['BOTMUX_PROGRAM_OUTPUT_DIR']
+pd.DataFrame({'synthetic': [42]}).to_excel(out + '/report.xlsx', engine=sys.argv[1], index=False)
+os.makedirs('tree/leaf')
+with open('tree/leaf/a.txt', 'w') as stream:
+    stream.write('synthetic')
+os.chmod('tree/leaf/a.txt', 0o400)
+os.utime('tree/leaf/a.txt', (1, 1))
+shutil.copy('tree/leaf/a.txt', out + '/copy.txt')
+assert stat.S_IMODE(os.stat(out + '/copy.txt').st_mode) == 0o400
+shutil.copy2(__file__, 'copy.py')
+shutil.copytree('tree', 'other')
+assert os.stat('other/leaf/a.txt').st_mtime == 1
+for change in (lambda: os.chflags('copy.py', stat.UF_HIDDEN),
+               lambda: os.chmod(__file__, 0o400),
+               lambda: os.utime(__file__, (1, 1))):
+    try:
+        change()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('sandbox metadata policy did not apply')
+os.mkdir('locked')
+os.chmod('locked', 0)
+`);
+    const api = mcp(t, ws);
+    for (const engine of ['xlsxwriter', 'openpyxl']) {
+      const result = delivery(await api.submit({ args: [engine], output_files: ['report.xlsx'] }));
+      assert.equal(result.files?.[0].name, 'report.xlsx', result.markdown);
+    }
+    const store = join(ws.pluginHome, 'program-private');
+    assert.deepEqual(readdirSync(store).filter(name => name.startsWith('protected-program-')), []);
   });

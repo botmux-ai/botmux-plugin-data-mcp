@@ -42,7 +42,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/protected-program-python"
           result_python="$RUNNER_TEMP/protected-program-python/bin/python3"
-          "$result_python" -m pip install --disable-pip-version-check --index-url https://pypi.org/simple --requirement scripts/requirements-test.txt pandas matplotlib
+          "$result_python" -m pip install --disable-pip-version-check --index-url https://pypi.org/simple --requirement scripts/requirements-test.txt pandas matplotlib xlsxwriter
           echo "PROTECTED_PROGRAM_TEST_PYTHON=$result_python" >> "$GITHUB_ENV"
 
       - name: Install dependencies

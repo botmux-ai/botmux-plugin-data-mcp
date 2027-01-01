@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -76,6 +77,19 @@ def install_failure_status():
     sys.excepthook = handle
 
 
+def keep_file_copies_working():
+    # shutil.copystat already skips flags if chflags is unavailable. Limit
+    # that view to shutil so direct calls still receive the sandbox denial.
+    class CopyOS:
+        def __getattr__(self, name):
+            if name == 'chflags':
+                raise AttributeError(name)
+            return getattr(os, name)
+
+    shutil.os = CopyOS()
+
+
 if 'BOTMUX_PROGRAM_QUERY_FD' in os.environ:
+    keep_file_copies_working()
     use_sandbox_commands()
     install_failure_status()
