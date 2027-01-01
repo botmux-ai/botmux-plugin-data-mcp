@@ -162,6 +162,9 @@ test('rejected paths, active output and private exceptions yield fixed topic mes
   assert.match(delivery(await api.submit()).markdown, /^程序运行失败/u);
   ws.script('from protected_program_query import ProgramQueryError\nraise ProgramQueryError(' + JSON.stringify(fixtureMarker) + ')');
   assert.match(delivery(await api.submit()).markdown, /^查询失败/u);
+  ws.script('from protected_program_query import ProgramQueryError\nraise ProgramQueryError(' + JSON.stringify(fixtureMarker) + ')', 'child.py');
+  ws.script('import subprocess\nfrom pathlib import Path\nsubprocess.check_call(["python3", str(Path(__file__).with_name("child.py"))])');
+  assert.match(delivery(await api.submit({ files: ['main.py', 'child.py'] })).markdown, /^查询失败/u);
   ws.script(`import subprocess\nsubprocess.check_output(${argv(fixtures[0])})\n`);
   assert.match(delivery(await api.submit()).markdown, /^飞书预读数据不可用/u);
   const stage = (await api.probe()).programStagingDirectory;

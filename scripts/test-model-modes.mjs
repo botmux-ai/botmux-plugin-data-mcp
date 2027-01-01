@@ -290,11 +290,11 @@ try{
  assertMetadata(payload(await required.call('search_metadata_snapshot',{query:'example',limit:1})));
  const protectedNames=(await required.rpc('tools/list')).result.tools.map(t=>t.name);
  const policy=JSON.parse(readFileSync(join(pluginRoot,'dist/mcp/protected-result-tools.example.json'),'utf8'))['data-mcp'];
- assert.deepEqual(Object.keys(policy.tools).sort(),[...protectedNames,'run_query_for_user'].sort(),
-  'administrator template covers every protected tool and the hidden legacy query entry');
+ assert.deepEqual(Object.keys(policy.tools).sort(),[...protectedNames,'run_query_for_user','run_program_for_user'].sort(),
+  'administrator template covers protected tools, including default-off entries');
  assert.equal(policy.replaceHostDefaults,undefined,'adding the template must preserve host compatibility defaults');
  for(const flag of ['hostStatusVisible','resourceOpaque','cardTitleOnly'])assert.equal(policy[flag],true);
- for(const name of ['run_query_for_user','export_query_to_excel_file','deliver_query_result_for_user','continue_query_result_for_user']){
+ for(const name of ['run_query_for_user','run_program_for_user','export_query_to_excel_file','deliver_query_result_for_user','continue_query_result_for_user']){
   assert.equal(policy.tools[name],'delivery');
  }
  assert.deepEqual(policy.tools.get_query_delivery_status_for_user,{mode:'host-status',hostStatusVisible:true});
@@ -305,6 +305,7 @@ try{
   'inspect_ck_subjects_by_table','run_ck_permission_metadata_for_user'])assert.equal(policy.tools[name],'metadata');
 
  assert(!protectedNames.includes('run_query_for_user'));assert(protectedNames.includes('deliver_query_result_for_user'));
+ assert(!protectedNames.includes('run_program_for_user'));
  assert(protectedNames.includes('run_ck_permission_metadata_for_user'));
  assert.deepEqual(payload(await required.call('validate_sql_for_user',{sql:'SELECT synthetic_value FROM synthetic.events'})),{status:'success',query_plan_id:'qplan_modes'});
  const admissionSql={sql:'SELECT synthetic_value FROM synthetic.events',query_plan_id:'qplan_modes'};

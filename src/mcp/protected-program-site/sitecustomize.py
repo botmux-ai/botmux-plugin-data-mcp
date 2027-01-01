@@ -26,5 +26,19 @@ def use_sandbox_commands():
     subprocess.Popen.__init__ = start
 
 
+def install_failure_status():
+    previous = sys.excepthook
+
+    def handle(kind, error, traceback):
+        if isinstance(error, protected_program_query.ProgramQueryError):
+            sys.exit(71)
+        if isinstance(error, subprocess.CalledProcessError) and error.returncode in (71, 72):
+            sys.exit(error.returncode)
+        previous(kind, error, traceback)
+
+    sys.excepthook = handle
+
+
 if 'BOTMUX_PROGRAM_QUERY_FD' in os.environ:
     use_sandbox_commands()
+    install_failure_status()

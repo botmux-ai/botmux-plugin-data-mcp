@@ -150,16 +150,7 @@ def run():
             os.environ["BOTMUX_PROGRAM_INPUT_DIR"] = replay["directory"]
         import sitecustomize
     sys.argv = [str(entry), *config["args"]]
-    try:
-        runpy.run_path(str(entry), run_name="__main__")
-    except Exception as error:
-        if "BOTMUX_PROGRAM_QUERY_FD" in os.environ:
-            from protected_program_query import ProgramQueryError
-            if isinstance(error, ProgramQueryError):
-                sys.exit(71)
-            if isinstance(error, subprocess.CalledProcessError) and error.returncode == 72:
-                sys.exit(72)
-        raise
+    runpy.run_path(str(entry), run_name="__main__")
 
 
 def discard(root):
