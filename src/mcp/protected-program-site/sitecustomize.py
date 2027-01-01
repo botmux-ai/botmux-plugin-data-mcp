@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -77,9 +78,15 @@ def install_failure_status():
 
 
 def keep_file_copies_working():
-    # The sandbox refuses file flags so that cleanup always succeeds.
-    # shutil.copy2 treats that refusal as a failed copy, so skip flags instead.
-    os.chflags = lambda *args, **options: None
+    # shutil.copystat already skips flags if chflags is unavailable. Limit
+    # that view to shutil so direct calls still receive the sandbox denial.
+    class CopyOS:
+        def __getattr__(self, name):
+            if name == 'chflags':
+                raise AttributeError(name)
+            return getattr(os, name)
+
+    shutil.os = CopyOS()
 
 
 if 'BOTMUX_PROGRAM_QUERY_FD' in os.environ:

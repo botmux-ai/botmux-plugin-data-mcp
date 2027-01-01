@@ -388,6 +388,7 @@ test('common report libraries and file copies work in the sandbox',
     const ws = workspace(t);
     ws.script(`import os
 import shutil
+import stat
 import sys
 import pandas as pd
 out = os.environ['BOTMUX_PROGRAM_OUTPUT_DIR']
@@ -397,9 +398,20 @@ with open('tree/leaf/a.txt', 'w') as stream:
     stream.write('synthetic')
 os.chmod('tree/leaf/a.txt', 0o400)
 os.utime('tree/leaf/a.txt', (1, 1))
+shutil.copy('tree/leaf/a.txt', out + '/copy.txt')
+assert stat.S_IMODE(os.stat(out + '/copy.txt').st_mode) == 0o400
 shutil.copy2(__file__, 'copy.py')
 shutil.copytree('tree', 'other')
 assert os.stat('other/leaf/a.txt').st_mtime == 1
+for change in (lambda: os.chflags('copy.py', stat.UF_HIDDEN),
+               lambda: os.chmod(__file__, 0o400),
+               lambda: os.utime(__file__, (1, 1))):
+    try:
+        change()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('sandbox metadata policy did not apply')
 os.mkdir('locked')
 os.chmod('locked', 0)
 `);
