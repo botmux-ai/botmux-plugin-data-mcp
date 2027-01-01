@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const HELPER = fileURLToPath(new URL('./protected-program.py', import.meta.url));
+const OUTPUT_CHECK = fileURLToPath(new URL('./protected-program-output.py', import.meta.url));
 const QUERY_SITE = fileURLToPath(new URL('./protected-program-site', import.meta.url));
 const execFileAsync = promisify(execFile);
 const SANDBOX = '/usr/bin/sandbox-exec';
@@ -34,10 +35,11 @@ function checkLive(deadline, signal) {
   if (Date.now() >= deadline) throw fail('timeout');
 }
 
-function relativePath(value) {
+export function protectedProgramRelativePath(value) {
   return typeof value === 'string' && value.length <= 512 && !/[\\\x00-\x1f\x7f]/u.test(value)
     && value.split('/').every(part => part && part !== '.' && part !== '..' && Buffer.byteLength(part) <= 180);
 }
+const relativePath = protectedProgramRelativePath;
 
 function validatePaths({ files, entry, args, outputNames }) {
   if (!Array.isArray(files) || files.length < 1 || files.length > MAX_INPUT_FILES
@@ -78,13 +80,13 @@ function trustedPython(python, deadline, signal) {
   }
 }
 
-function snapshot(binary, source, destination, files, deadline, signal, kind) {
+function snapshot(binary, source, destination, files, deadline, signal, kind, maxBytes = MAX_TOTAL_BYTES) {
   checkLive(deadline, signal);
   if (files.length === 0) return [];
   try {
     return JSON.parse(execFileSync(binary, ['-IBS', HELPER, 'snapshot'], {
       input: JSON.stringify({
-        source, destination, files, maxBytes: MAX_TOTAL_BYTES, maxFileBytes: MAX_FILE_BYTES,
+        source, destination, files, maxBytes, maxFileBytes: MAX_FILE_BYTES,
         optional: kind === 'output',
       }),
       env: ENV, encoding: 'utf8', timeout: Math.max(1, deadline - Date.now()),
@@ -92,16 +94,16 @@ function snapshot(binary, source, destination, files, deadline, signal, kind) {
     }));
   } catch {
     checkLive(deadline, signal);
-    throw fail(kind === 'input' ? 'invalid_input' : 'invalid_output');
+    throw fail(`invalid_${kind}`);
   }
 }
 
-function sandboxProfile(runtime, { work, output, input, control }, queries) {
+function sandboxProfile(runtime, { work, output, input, control, helper: helperPath = HELPER }, queries) {
   const quote = JSON.stringify;
   const system = ['/System/Library', '/usr/lib', '/usr/share/locale', '/private/var/db/dyld'];
   const timezones = ['/usr/share/zoneinfo', '/usr/share/zoneinfo.default', '/private/var/db/timezone'];
   const reads = [...new Set([...system, ...runtime.roots, input])];
-  const helper = realpathSync(HELPER);
+  const helper = realpathSync(helperPath);
   const ancestors = [...reads, ...timezones, runtime.executable, work, output, helper];
   return [
     '(version 1)',
@@ -244,7 +246,7 @@ function execute(runtime, root, paths, deadline, signal, memoryKiB, queryChannel
 export async function runProtectedProgram({
   sourceRoot, files, entry, args = [], outputNames = [], python,
   deadlineMs, signal, scratchRoot = tmpdir(), memoryKiB = DEFAULT_MEMORY_KIB, cpuSeconds = DEFAULT_CPU_SECONDS,
-  durationMs = DEFAULT_DURATION_MS, queryChannel,
+  durationMs = DEFAULT_DURATION_MS, queryChannel, staged, validateArtifacts = false, onSnapshot,
 }) {
   if (process.platform !== 'darwin' || !existsSync(SANDBOX)) throw fail('runtime_unavailable');
   if (!Number.isSafeInteger(deadlineMs) || typeof sourceRoot !== 'string' || !isAbsolute(sourceRoot)
@@ -263,17 +265,44 @@ export async function runProtectedProgram({
   try {
     for (const path of [paths.input, paths.work, paths.output]) mkdirSync(path, { mode: 0o700 });
     const programFiles = snapshot(runtime.binary, sourceRoot, paths.input, files, deadline, signal, 'input');
+    let replay;
+    if (staged) {
+      const directory = join(paths.input, '.staged');
+      try {
+        mkdirSync(directory, { mode: 0o700 });
+        const codeBytes = programFiles.reduce((total, file) => total + file.size, 0);
+        snapshot(runtime.binary, staged.source, directory, staged.files, deadline, signal, 'replay', MAX_TOTAL_BYTES - codeBytes);
+      } finally {
+        staged.retire();
+      }
+      replay = { directory, commands: staged.commands };
+    }
     writeFileSync(paths.control, JSON.stringify({
       entry: join(paths.input, entry), input: paths.input, args, packages: runtime.packages,
-      cpuSeconds, maxFileBytes: MAX_FILE_BYTES,
+      cpuSeconds, maxFileBytes: MAX_FILE_BYTES, replay,
     }), { flag: 'wx', mode: 0o400 });
+    if (onSnapshot) onSnapshot(programFiles);
     const result = await execute(runtime, root, paths, deadline, signal, memoryKiB, queryChannel);
     checkLive(deadline, signal);
     const artifacts = [];
     if (result.status === 0 && outputNames.length > 0) {
       const collected = join(root, 'collected');
       mkdirSync(collected, { mode: 0o700 });
-      for (const file of snapshot(runtime.binary, paths.output, collected, outputNames, deadline, signal, 'output')) {
+      const snapshots = snapshot(runtime.binary, paths.output, collected, outputNames, deadline, signal, 'output');
+      if (validateArtifacts && snapshots.length) {
+        try {
+          await execFileAsync(SANDBOX, ['-p', sandboxProfile(runtime, {
+            work: collected, output: collected, input: collected, control: paths.control, helper: OUTPUT_CHECK,
+          }, false), runtime.executable, '-IBS', OUTPUT_CHECK, collected, ...runtime.packages], {
+            env: ENV, signal, timeout: Math.max(1, Math.min(15_000, deadline - Date.now())),
+            maxBuffer: 8192, killSignal: 'SIGKILL',
+          });
+        } catch {
+          checkLive(deadline, signal);
+          throw fail('invalid_output');
+        }
+      }
+      for (const file of snapshots) {
         artifacts.push({ name: file.name, bytes: readFileSync(join(collected, file.name)) });
       }
     }

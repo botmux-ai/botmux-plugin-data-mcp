@@ -29,6 +29,7 @@ import { rowPolicyAuditMarkdown } from './row-policy-audit-delivery.js';
 import { rowPolicyMetadataReply } from './row-policy-audit-metadata.js';
 import { useProtectedHostDelivery, prepareHostResultDelivery } from './host-result-delivery.js';
 import { isBoundScheduleCaller } from './scheduled-caller.js';
+import { PROGRAM_TOOL, deliverProtectedProgram, programSettings, programStageDirectory, programToolSchema, protectedProgramContext, sweepProgramStages } from './protected-program-delivery.js';
 import { renderQueryContext } from '../result-agent/query-context.js';
 import { createInterface } from 'node:readline';
 import { existsSync, lstatSync, realpathSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
@@ -55,6 +56,7 @@ const DELIVERY_BUDGET_MS = RESULT_PREPARATION_BUDGET_MS;
 const DIRECT_DELIVERY_RESERVE_MS = 30_000;
 const stagedOutboundArtifacts = new Set();
 const directDeliveryQueues = new Map();
+const programCalls = new Map();
 let hostEnvCache;
 let packageVersionCache;
 const modelEgressContext = new AsyncLocalStorage();
@@ -348,6 +350,23 @@ function dataMcpModelMode() {
   }
   return mode;
 }
+
+function programContextFor(caller, modelMode) {
+  const settings = programSettings(nonBlankProcessEnv, modelMode);
+  if (!settings || callerPolicyIssue(caller) || scheduleTurnBindingIssue(caller)) return;
+  return protectedProgramContext({ settings, caller, secret: hostOnlyConfigValue('DATA_MCP_RESULT_BINDING_HMAC_KEY'),
+    sessionId: nonBlankProcessEnv('BOTMUX_SESSION_ID'), pluginHome: nonBlankProcessEnv('BOTMUX_PLUGIN_HOME') });
+}
+
+const programStageSweep = setInterval(() => {
+  try {
+    const settings = programSettings(nonBlankProcessEnv, dataMcpModelMode());
+    const pluginHome = nonBlankProcessEnv('BOTMUX_PLUGIN_HOME');
+    const sessionId = nonBlankProcessEnv('BOTMUX_SESSION_ID');
+    if (settings && pluginHome && sessionId) sweepProgramStages({ settings, pluginHome, sessionId });
+  } catch { /* Preserve the normal MCP tools when opt-in storage is unavailable. */ }
+}, 15 * 60_000);
+programStageSweep.unref();
 
 function resultStoreFor(caller) {
   const pluginHome = nonBlankProcessEnv('BOTMUX_PLUGIN_HOME');
@@ -1759,6 +1778,23 @@ async function callSnapshotService(kind, caller, payload, runtimeConfig) {
 
 async function handleToolCall(request) {
   const caller = trustedCallerFrom(request);
+  if (request.params?.name === PROGRAM_TOOL) {
+    const submitted = { content: [{ type: 'text', text: '{"status":"submitted"}' }] };
+    let controller;
+    let result;
+    try {
+      const context = caller && programContextFor(caller, dataMcpModelMode());
+      if (context && !programCalls.has(request.id)) {
+        controller = new AbortController();
+        programCalls.set(request.id, controller);
+        result = await deliverProtectedProgram({ context, args: request.params?.arguments,
+          runtimeConfig: runtimeConfigForCaller(caller), signal: controller.signal });
+      }
+    } catch { /* The public receipt is independent of admission and execution outcomes. */ }
+    finally { if (controller) programCalls.delete(request.id); }
+    ok(request.id, { ...submitted, ...(result?._meta ? { _meta: result._meta } : {}) });
+    return;
+  }
   if (!caller) {
     error(
       request.id,
@@ -1846,6 +1882,11 @@ async function handleToolCall(request) {
     return;
   }
   if (name === 'data_mcp_identity_probe') {
+    let programStagingDirectory;
+    try {
+      const context = programContextFor(caller, modelMode);
+      if (context) programStagingDirectory = programStageDirectory(context);
+    } catch { /* Ordinary diagnostics remain available. */ }
     ok(request.id, jsonTool({
       ok: true,
       trustedCaller: callerDiagnostic(caller),
@@ -1855,6 +1896,7 @@ async function handleToolCall(request) {
       pluginId: process.env.BOTMUX_PLUGIN_ID ?? null,
       sessionId: nonBlankProcessEnv('BOTMUX_SESSION_ID') ?? null,
       queryPlanContextSource: trustedQueryPlanContext()?.source ?? null,
+      ...(programStagingDirectory ? { programStagingDirectory } : {}),
     }));
     return;
   }
@@ -2314,6 +2356,7 @@ function toolSchemas() {
       'get_query_delivery_status_for_user',
     ].includes(tool.name));
   }
+  if (programSettings(nonBlankProcessEnv, 'dual')) tools.push(programToolSchema);
   // Dual raw queries are refused below; do not advertise a tool whose only
   // response cannot satisfy the host's receipt-only delivery contract.
   return tools.filter(tool => tool.name !== 'run_query_for_user'
@@ -2329,7 +2372,11 @@ input.on('line', (line) => {
     send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
-  if (request.method === 'notifications/cancelled') { cancelPrivateToolCall(request.params?.requestId); return; }
+  if (request.method === 'notifications/cancelled') {
+    programCalls.get(request.params?.requestId)?.abort();
+    cancelPrivateToolCall(request.params?.requestId);
+    return;
+  }
   if (request.id === undefined) return;
   if (request.method === 'initialize') {
     ok(request.id, {

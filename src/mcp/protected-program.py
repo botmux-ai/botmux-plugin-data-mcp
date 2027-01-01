@@ -145,10 +145,21 @@ def run():
         site = str(Path(__file__).with_name("protected-program-site"))
         os.environ["PYTHONPATH"] = os.pathsep.join([site, *config["packages"]])
         sys.path.insert(0, site)
-        import protected_program_query
-        protected_program_query.share_with_children()
+        if replay := config.get("replay"):
+            os.environ["BOTMUX_PROGRAM_REPLAY_CONFIG"] = sys.argv[2]
+            os.environ["BOTMUX_PROGRAM_INPUT_DIR"] = replay["directory"]
+        import sitecustomize
     sys.argv = [str(entry), *config["args"]]
-    runpy.run_path(str(entry), run_name="__main__")
+    try:
+        runpy.run_path(str(entry), run_name="__main__")
+    except Exception as error:
+        if "BOTMUX_PROGRAM_QUERY_FD" in os.environ:
+            from protected_program_query import ProgramQueryError
+            if isinstance(error, ProgramQueryError):
+                sys.exit(71)
+            if isinstance(error, subprocess.CalledProcessError) and error.returncode == 72:
+                sys.exit(72)
+        raise
 
 
 def discard(root):

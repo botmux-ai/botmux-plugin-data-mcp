@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { programSettings, protectedProgramContext, programStageDirectory, sweepProgramStages } from '../src/mcp/protected-program-delivery.js';
+
+const python = process.env.PROTECTED_PROGRAM_TEST_PYTHON ?? execFileSync('/usr/bin/which', ['python3'], { encoding: 'utf8' }).trim();
+const mac = { skip: process.platform !== 'darwin' };
+const sessionId = 'synthetic-program-session';
+const caller = {
+  senderType: 'user', turnId: 'om_fixture_turn', requestUserOpenId: 'ou_fixture_person',
+  requestUserUnionId: 'on_fixture_person', requestLarkAppId: 'cli_fixture_app',
+  hostCapabilities: ['result_delivery_receipt_only_v1'],
+};
+const secret = 'synthetic-private-stage-derivation-test-key';
+const protectedPolicy = JSON.parse(readFileSync(new URL('../src/mcp/protected-result-tools.example.json', import.meta.url), 'utf8'));
+const fixtureMarker = 'SYNTHETIC_REPORT_VALUE';
+const fixtures = [
+  { argv: ['sheets', '+cells-get', '--range', 'sheet_fixture!A1:B2'], file: 'sheet.json' },
+  { argv: ['docs', '+fetch', '--doc', 'synthetic_document'], file: 'doc.json' },
+  { argv: ['base', '+record-list', '--table-id', 'synthetic_table'], file: 'base.json' },
+];
+
+function workspace(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'program-tool-test-')));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const pluginHome = join(root, 'plugin');
+  const values = {
+    DATA_MCP_MODEL_MODE: 'dual', DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'receipt-only',
+    DATA_MCP_ENABLED_DATASOURCES: 'synthetic-data',
+    DATA_MCP_PROGRAM_APP_ID: caller.requestLarkAppId, DATA_MCP_PROGRAM_PYTHON: python,
+    DATA_MCP_PROGRAM_SOURCE_DIR: join(root, 'src'), DATA_MCP_PROGRAM_STAGE_DIR: join(root, 'stage'),
+    DATA_MCP_PROGRAM_MAX_DURATION_MS: '10000',
+  };
+  for (const path of [pluginHome, values.DATA_MCP_PROGRAM_SOURCE_DIR, values.DATA_MCP_PROGRAM_STAGE_DIR]) mkdirSync(path, { mode: 0o700 });
+  for (const session of [sessionId, 'another-topic', 'synthetic-other-topic']) {
+    const key = createHash('sha256').update(session).digest('hex').slice(0, 16);
+    mkdirSync(join(values.DATA_MCP_PROGRAM_STAGE_DIR, key), { mode: 0o700 });
+  }
+  const hostEnv = join(root, 'host.env');
+  writeFileSync(hostEnv, 'DATA_MCP_RESULT_BINDING_HMAC_KEY=' + secret + '\n', { mode: 0o600 });
+  const script = (source, path = 'main.py') => writeFileSync(join(values.DATA_MCP_PROGRAM_SOURCE_DIR, path), source);
+  return { pluginHome, hostEnv, root, values, script };
+}
+
+function mcp(t, ws, override = {}) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../dist/mcp/server.js', import.meta.url))], {
+    env: { PATH: process.env.PATH, HOME: ws.root, BOTMUX_PLUGIN_HOME: ws.pluginHome,
+      BOTMUX_SESSION_ID: sessionId, DATA_MCP_ENV_FILE: ws.hostEnv, ...ws.values, ...override },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
+  const closed = once(child, 'close');
+  t.after(async () => { child.kill(); await closed; });
+  const pending = new Map();
+  createInterface({ input: child.stdout }).on('line', line => {
+    const reply = JSON.parse(line);
+    pending.get(reply.id)?.(reply);
+  });
+  let sequence = 0;
+  const request = async (method, params) => {
+    const id = ++sequence;
+    const reply = new Promise(resolve => pending.set(id, resolve));
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, id, params }) + '\n');
+    try { return await Promise.race([reply, closed.then(() => { throw new Error('MCP closed early: ' + stderr); }),
+      once(AbortSignal.timeout(15_000), 'abort').then(() => { throw new Error('Timed out waiting for MCP'); })]); }
+    finally { pending.delete(id); }
+  };
+  const call = (name, args, identity) => request('tools/call', { name, arguments: args,
+    ...(identity ? { _meta: { botmuxTrustedCaller: identity } } : {}),
+  });
+  return { request,
+    probe: async (identity = caller) => JSON.parse((await call('data_mcp_identity_probe', {}, identity)).result.content[0].text),
+    submit: (args = {}, identity = caller) => call('run_program_for_user', { files: ['main.py'], entry: 'main.py', ...args }, identity),
+  };
+}
+
+function delivery(reply) {
+  const { result } = reply;
+  assert.deepEqual(result.content, [{ type: 'text', text: '{"status":"submitted"}' }]);
+  return result._meta?.botmuxHostDelivery;
+}
+
+function argv(read) { return JSON.stringify(['lark-cli', ...read.argv]); }
+
+test('default off and host policy registration is delivery-only', async t => {
+  const ws = workspace(t);
+  assert.equal(protectedPolicy['data-mcp'].tools.run_program_for_user, 'delivery');
+  for (const override of [{ DATA_MCP_PROGRAM_APP_ID: '' }, { DATA_MCP_MODEL_MODE: 'single' }, { DATA_MCP_RESULT_DELIVERY_READ_POLICY: 'legacy' }]) {
+    const api = mcp(t, ws, override);
+    const registry = await api.request('tools/list', {});
+    assert.ok(!registry.result.tools.some(tool => tool.name === 'run_program_for_user'));
+    assert.equal((await api.probe()).programStagingDirectory, undefined);
+    assert.equal(delivery(await api.submit()), undefined);
+  }
+});
+
+test('paths bind app, principal, session, turn, and dispatch; stale entries retire without following links', t => {
+  const ws = workspace(t);
+  const settings = programSettings(name => ws.values[name], 'dual', 'darwin');
+  const context = (identity, session = sessionId) => protectedProgramContext({ settings, caller: { source: 'gateway_meta', ...identity },
+    secret, sessionId: session, pluginHome: ws.pluginHome });
+  const first = context(caller);
+  const path = programStageDirectory(first);
+  const sibling = join(ws.root, 'outside.txt');
+  writeFileSync(sibling, fixtureMarker);
+  symlinkSync(sibling, join(path, 'link'));
+  for (const variant of [context({ ...caller, requestUserUnionId: 'on_second_person' }), context(caller, 'another-topic'),
+    context({ ...caller, turnId: 'om_other_turn' }), context({ ...caller, dispatchAttempt: 2 })]) {
+    const other = programStageDirectory(variant);
+    assert.notEqual(path, other);
+    assert.equal(existsSync(join(other, 'link')), false);
+  }
+  assert.equal(context({ ...caller, requestLarkAppId: 'cli_wrong_app' }), undefined);
+  assert.equal(context({ ...caller, senderType: 'bot' }), undefined);
+  utimesSync(path, 0, 0);
+  sweepProgramStages(first);
+  assert.equal(existsSync(path), false);
+  assert.equal(readFileSync(sibling, 'utf8'), fixtureMarker);
+});
+
+test('protected MCP replays only this turn, permits nested Python and stages attachments privately', mac, async t => {
+  const ws = workspace(t);
+  const api = mcp(t, ws);
+  assert.ok((await api.request('tools/list', {})).result.tools.some(tool => tool.name === 'run_program_for_user'));
+  assert.equal(delivery(await api.submit({}, { ...caller, requestLarkAppId: 'cli_wrong_app' })), undefined);
+  assert.equal((await api.probe({ ...caller, hostCapabilities: [] })).programStagingDirectory, undefined);
+  const stage = (await api.probe()).programStagingDirectory;
+  for (const [index, read] of fixtures.entries()) writeFileSync(join(stage, read.file), JSON.stringify({ generated: 7 * (index + 1) }));
+  writeFileSync(join(stage, 'group-file.txt'), fixtureMarker);
+  const stagedArgs = { files: ['main.py', 'child.py'], staged_files: ['group-file.txt'], lark_reads: fixtures, output_files: ['report.csv'] };
+  ws.script(`import json, os, subprocess\nfrom pathlib import Path\nassert not Path(${JSON.stringify(stage)}).exists()\nsubprocess.run(['python3', os.path.join(os.path.dirname(__file__), 'child.py')], check=True)\n`);
+  ws.script(`import json, os, subprocess\nfrom pathlib import Path\nreads = ${JSON.stringify(fixtures.map(read => ['lark-cli', ...read.argv]))}\nvalues = [json.loads(subprocess.check_output(cmd))['generated'] for cmd in reads]\nassert values == [7, 14, 21]\nassert (Path(os.environ['BOTMUX_PROGRAM_INPUT_DIR']) / 'group-file.txt').read_text() == ${JSON.stringify(fixtureMarker)}\nassert subprocess.run(${argv(fixtures[0]).replace('A1:B2', 'A2:B3')}, capture_output=True).returncode == 72\nprint(${JSON.stringify(fixtureMarker)})\n(Path(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR']) / 'report.csv').write_text('synthetic,result\\nfixture,42\\n')\n`, 'child.py');
+  const wrongCaller = { ...caller, requestUserUnionId: 'on_second_person', requestUserOpenId: 'ou_second_person' };
+  const otherTopic = mcp(t, ws, { BOTMUX_SESSION_ID: 'synthetic-other-topic' });
+  for (const [client, identity] of [[api, wrongCaller], [otherTopic, caller], [api, { ...caller, turnId: 'om_another_turn' }]]) {
+    const denied = delivery(await client.submit(stagedArgs, identity));
+    assert.match(denied.markdown, /飞书预读数据不可用/u);
+    assert.equal(denied.files, undefined);
+    assert.ok(existsSync(stage));
+  }
+  const result = delivery(await api.submit(stagedArgs));
+  assert.equal(result.markdown, fixtureMarker);
+  assert.equal(result.files[0].name, 'report.csv');
+  assert.equal(readFileSync(result.files[0].path, 'utf8'), 'synthetic,result\nfixture,42\n');
+  assert.equal(existsSync(stage), false);
+  assert.match(delivery(await api.submit(stagedArgs)).markdown, /飞书预读数据不可用/u);
+});
+
+test('rejected paths, active output and private exceptions yield fixed topic messages', mac, async t => {
+  const ws = workspace(t);
+  const api = mcp(t, ws);
+  ws.script('raise RuntimeError(' + JSON.stringify(fixtureMarker) + ')');
+  assert.match(delivery(await api.submit()).markdown, /^程序运行失败/u);
+  ws.script('from protected_program_query import ProgramQueryError\nraise ProgramQueryError(' + JSON.stringify(fixtureMarker) + ')');
+  assert.match(delivery(await api.submit()).markdown, /^查询失败/u);
+  ws.script(`import subprocess\nsubprocess.check_output(${argv(fixtures[0])})\n`);
+  assert.match(delivery(await api.submit()).markdown, /^飞书预读数据不可用/u);
+  const stage = (await api.probe()).programStagingDirectory;
+  symlinkSync(join(ws.values.DATA_MCP_PROGRAM_SOURCE_DIR, 'main.py'), join(stage, fixtures[0].file));
+  assert.match(delivery(await api.submit({ lark_reads: [fixtures[0]] })).markdown, /^飞书预读数据不可用/u);
+  assert.equal(existsSync(stage), false);
+  assert.match(delivery(await api.submit({ source_root: ws.root })).markdown, /^程序运行失败/u);
+  ws.script('import os\nfrom pathlib import Path\n(Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"]) / "report.csv").write_text("=1+2\\n")');
+  assert.match(delivery(await api.submit({ output_files: ['report.csv'] })).markdown, /^程序结果无法投递/u);
+  ws.script('print("![value](https://example.invalid/path)")');
+  assert.ok(!delivery(await api.submit()).markdown.includes('https://example.invalid'));
+});
+
+test('the public tool uses the internal query path without updating public submission history', mac, async t => {
+  const ws = workspace(t);
+  const calls = [];
+  const plan = 'qplan_' + '1'.repeat(32);
+  const service = createServer(async (request, response) => {
+    const data = [];
+    for await (const part of request) data.push(part);
+    const body = JSON.parse(Buffer.concat(data));
+    calls.push({ url: request.url, body });
+    const result = request.url === '/agent/validate-sql'
+      ? { query_plan_id: plan, datasource: body.datasource }
+      : { columns: [{ name: 'sample', type: 'UInt64' }], rows: [{ sample: '42' }] };
+    response.end(JSON.stringify({ status: 'success', ...result }));
+  });
+  service.listen(0, '127.0.0.1');
+  await once(service, 'listening');
+  t.after(() => new Promise(resolve => { service.close(resolve); service.closeAllConnections(); }));
+  const api = mcp(t, ws, { DATA_MCP_SERVICE_SOCKET_PATH: 'disabled',
+    DATA_MCP_SERVICE_BASE_URL: 'http://127.0.0.1:' + service.address().port });
+  ws.script('from protected_program_query import query\nprint(query("SELECT 6 * 7 AS sample", "synthetic-data")["rows"][0]["sample"])');
+  const result = delivery(await api.submit());
+  assert.equal(result.markdown, '42');
+  assert.deepEqual(calls.map(call => call.url), ['/agent/validate-sql', '/agent/run-query']);
+  assert.equal(calls[1].body.query_plan_id, plan);
+  assert.ok(calls.every(call => call.body.request_user_union_id === caller.requestUserUnionId));
+  const history = await api.request('tools/call', { name: 'data_mcp_query_plan', arguments: {},
+    _meta: { botmuxTrustedCaller: caller } });
+  assert.equal(JSON.parse(history.result.content[0].text).last_submitted_query, undefined);
+});
+
+test('the program can attach an ordinary workbook from the configured Python environment',
+  { skip: process.platform !== 'darwin' || !process.env.PROTECTED_PROGRAM_TEST_PYTHON }, async t => {
+    const ws = workspace(t);
+    ws.script(`import os\nfrom pathlib import Path\nfrom openpyxl import Workbook\nworkbook = Workbook()\nworkbook.active.append(['synthetic', 6 * 7])\nworkbook.save(Path(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR']) / 'report.xlsx')\n`);
+    const result = delivery(await mcp(t, ws).submit({ output_files: ['report.xlsx'] }));
+    assert.equal(result.files[0].name, 'report.xlsx');
+    const value = execFileSync(python, ['-c', 'import sys; from openpyxl import load_workbook; print(load_workbook(sys.argv[1]).active["B1"].value)', result.files[0].path], { encoding: 'utf8' });
+    assert.equal(value.trim(), '42');
+  });
+
+test('scheduled revisions compare program bytes across restarts, outside the model response', mac, async t => {
+  const ws = workspace(t);
+  const schedule = (run, task = 'synthetic-task') => ({ ...caller, source: 'schedule_creator', taskId: task, turnId: `schedule:${task}:${run}` });
+  ws.script('pass');
+  assert.equal(delivery(await mcp(t, ws).submit({}, schedule('first'))).markdown, '本次没有需要发送的内容');
+  assert.equal(delivery(await mcp(t, ws).submit({}, schedule('second'))).markdown, '本次没有需要发送的内容');
+  ws.script('print("SYNTHETIC_GENERATED_REPORT")');
+  const result = delivery(await mcp(t, ws).submit({}, schedule('third')));
+  assert.equal(result.markdown, 'SYNTHETIC_GENERATED_REPORT\n\n程序自上次运行后有改动');
+  assert.equal(delivery(await mcp(t, ws).submit({}, schedule('fourth', 'another-task'))).markdown, 'SYNTHETIC_GENERATED_REPORT');
+});

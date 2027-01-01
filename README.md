@@ -168,6 +168,14 @@ Use `botmux plugin install . --link` only for source-linked development from a s
 
 只有确认宿主支持通用状态投影并准备切换时，才按模板语义为 `data-mcp` 设置 `replaceHostDefaults: true`；未显式切换的宿主继续使用兼容投影。模板中的 `validate_sql_for_user` 使用 `projected-status`，受保护结果工具使用 `delivery`，状态工具使用 `host-status`，元数据工具使用 `metadata`。不要删除未知工具保护或把真实 endpoint、token、数据库地址写入该配置。
 
+### 受保护的程序执行
+
+`run_program_for_user` 默认关闭。要在 macOS 的双模型 Bot 上启用，在该 Bot 的 `pluginRuntime.data-mcp.env` 登记 `DATA_MCP_PROGRAM_APP_ID`、`DATA_MCP_PROGRAM_SOURCE_DIR`、`DATA_MCP_PROGRAM_STAGE_DIR` 和 `DATA_MCP_PROGRAM_PYTHON`，并将工具登记为 `delivery`。使用现有宿主结果投递能力和 `DATA_MCP_RESULT_BINDING_HMAC_KEY`。程序目录、预读目录和插件私有目录相互独立，由宿主身份拥有。`DATA_MCP_PROGRAM_STAGE_DIR` 填目标 Bot 的会话 `TMPDIR` 的物理父目录。插件在宿主已创建的会话 `TMPDIR` 下暂存，不扩大外层沙盒的文件系统权限。暂存区和插件私有目录须位于同一文件系统，宿主才能原子接收本轮输入。
+
+从 `data_mcp_identity_probe` 取 `programStagingDirectory`，把已按现有权限成功读取的飞书命令标准输出和本轮群文件放进去。提交代码时在 `files` 和 `entry` 使用程序目录内相对路径，`lark_reads` 逐条声明原命令在 `lark-cli` 后的完整参数 `argv` 和预读文件相对路径 `file`。`staged_files` 声明群文件，运行时从 `BOTMUX_PROGRAM_INPUT_DIR` 读取。程序使用 `subprocess` 参数数组调用 `lark-cli` 时，只能回放精确匹配的声明。文件会被复制为只读快照，原暂存目录随即删除。
+
+程序可用 `protected_program_query.query(sql, datasource)` 在当前调用者权限下查询。用标准输出发送正文，用 `BOTMUX_PROGRAM_OUTPUT_DIR` 写入 `output_files` 声明的附件。投递检查支持 CSV、XLSX、PNG 和 PDF。PDF 校验需要在指定 Python 环境安装 `pypdf`。宿主用原话题投递，外层只收到 `submitted`。
+
 实际部署还需 Gateway 提供 `result_delivery_receipt_only_v1` 等对应能力；写入 JSON 不代表运行宿主已经支持。应在批准的空闲窗口按宿主流程加载配置并新建干净会话验收，不要通过重启共享 daemon 代替验证。
 
 ## Runtime Configuration

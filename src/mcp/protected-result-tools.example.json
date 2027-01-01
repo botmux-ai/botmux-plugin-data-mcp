@@ -88,6 +88,7 @@
       "run_query_for_user": "delivery",
       "export_query_to_excel_file": "delivery",
       "deliver_query_result_for_user": "delivery",
+      "run_program_for_user": "delivery",
       "continue_query_result_for_user": "delivery",
       "get_query_delivery_status_for_user": {
         "mode": "host-status",
