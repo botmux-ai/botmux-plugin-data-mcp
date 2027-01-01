@@ -12,11 +12,31 @@ import signal
 import stat
 import subprocess
 import sys
+import sysconfig
 import time
 
 
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+
+
+def probe():
+    configured = Path(sys.argv[2])
+    config = next((directory / "pyvenv.cfg" for directory in (configured.parent, configured.parent.parent)
+                   if (directory / "pyvenv.cfg").is_file()), None)
+    package_roots = []
+    if config is not None:
+        root = str(config.parent)
+        locations = sysconfig.get_paths("posix_prefix", vars={"base": root, "platbase": root})
+        package_roots.extend([locations["purelib"], locations["platlib"]])
+    include_system = config is None or any(
+        line.strip().lower().replace(" ", "") == "include-system-site-packages=true"
+        for line in config.read_text(encoding="utf-8").splitlines()
+    )
+    if include_system:
+        locations = sysconfig.get_paths(vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix})
+        package_roots.extend([locations["purelib"], locations["platlib"]])
+    print(json.dumps([sys.base_prefix, sysconfig.get_path("stdlib"), *package_roots]))
 
 
 def open_directory(parts, *, parent=None, device=None):
@@ -116,6 +136,11 @@ def run():
     entry = Path(config["entry"])
     sys.path[:0] = [str(entry.parent), config["input"]]
     sys.path.extend(config["packages"])
+    # Child interpreters start from the base installation, so hand them the
+    # same packages explicitly.
+    os.environ["PYTHONPATH"] = os.pathsep.join(config["packages"])
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    os.environ["PYTHONNOUSERSITE"] = "1"
     sys.argv = [str(entry), *config["args"]]
     runpy.run_path(str(entry), run_name="__main__")
 
@@ -131,6 +156,34 @@ def discard(root):
     shutil.rmtree(root)
 
 
+def group_usage(group, timeout):
+    sample = subprocess.run(["/bin/ps", "-axo", "pgid=,rss=,stat="],
+                            capture_output=True, timeout=timeout, check=True)
+    rows = (line.split() for line in sample.stdout.splitlines())
+    sizes = [int(rss) for pgid, rss, state in rows if int(pgid) == group and not state.startswith(b"Z")]
+    return len(sizes), sum(sizes)
+
+
+def retire(group):
+    # The caller holds the leader unreaped, so no unrelated process can reuse
+    # its PID while we still address this group. Ignore inert zombie members.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        try:
+            if group_usage(group, max(0.001, min(0.5, deadline - time.monotonic())))[0] == 0:
+                return True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        time.sleep(0.01)
+    return False
+
+
 def supervise():
     """Own the sandbox PID even if the application that started it exits."""
     launch = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
@@ -138,39 +191,44 @@ def supervise():
     deadline = time.monotonic() + max(0, launch["deadlineMs"] / 1000 - time.time())
     reason = "cancelled"
     status = None
+    exited = False
     task = None
     try:
         if os.getppid() == owner and time.monotonic() < deadline:
             task = subprocess.Popen(launch["command"], stdin=subprocess.DEVNULL,
                                     env=os.environ, start_new_session=True, close_fds=True)
-            while (status := task.poll()) is None:
+            while True:
+                if os.waitid(os.P_PID, task.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                    exited = True
+                    break
                 if os.getppid() != owner or select.select([0], [], [], 0.05)[0]:
                     break
                 if time.monotonic() >= deadline:
                     reason = "timeout"
                     break
                 try:
-                    sample = subprocess.run(["/bin/ps", "-o", "rss=", "-p", str(task.pid)],
-                                            capture_output=True, timeout=0.25, check=True)
-                    if int(sample.stdout) > launch["memoryKiB"]:
-                        reason = "memory_limit"
-                        break
+                    count, resident = group_usage(task.pid, max(0.001, min(0.5, deadline - time.monotonic())))
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    status = task.poll()
-                    if status is None:
-                        reason = "memory_monitor_failed"
+                    reason = "monitor_failed"
+                    break
+                if count > launch["maxProcesses"]:
+                    reason = "process_limit"
+                    break
+                if resident > launch["memoryKiB"]:
+                    reason = "memory_limit"
                     break
         elif os.getppid() == owner:
             reason = "timeout"
     except (OSError, ValueError):
         reason = "runtime_unavailable"
     finally:
-        if task is not None and task.poll() is None:
-            try:
-                os.killpg(task.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            task.wait()
+        if task is not None:
+            if retire(task.pid):
+                code = task.wait()
+                if exited:
+                    status = code
+            else:
+                reason = "cleanup_failed"
         if os.getppid() != owner:
             discard(launch["root"])
     result = {"status": status} if status is not None else {"error": reason}
@@ -178,7 +236,9 @@ def supervise():
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "snapshot":
+    if sys.argv[1] == "probe":
+        probe()
+    elif sys.argv[1] == "snapshot":
         try:
             snapshot()
         except (OSError, ValueError):

@@ -127,7 +127,7 @@ test('the input snapshot refuses non-regular and aliased sources', macOnly, asyn
   assert.deepEqual(readdirSync(f.scratchRoot), []);
 });
 
-test('macOS blocks ambient descriptors, local networking, logging, pasteboard and child creation', macOnly, async t => {
+test('macOS blocks ambient descriptors, local networking, logging, pasteboard and group escape', macOnly, async t => {
   const f = makeFixture(t);
   f.put('main.py', `
 import ctypes
@@ -166,13 +166,20 @@ with socket.socket() as stream:
 with socket.socket(socket.AF_UNIX) as stream:
     must_deny(lambda: stream.bind("fixture.sock"))
 
-def short_child():
+def in_child(run):
     child = os.fork()
     if child == 0:
-        os._exit(0)
-    os.waitpid(child, 0)
+        try:
+            run()
+        except OSError as exc:
+            os._exit(0 if exc.errno == errno.EPERM else 2)
+        os._exit(1)
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
 
-must_deny(short_child)
+# Children are allowed, but may neither leave the group nor run other tools.
+in_child(os.setsid)
+in_child(lambda: os.setpgid(0, 0))
+in_child(lambda: os.execv('/bin/ls', ['/bin/ls']))
 
 def short_spawn():
     child = os.posix_spawn(sys.executable, [sys.executable, '-IBSc', 'pass'], {})
@@ -320,4 +327,114 @@ time.sleep(10)
   await closed;
   await waitFor(() => readdirSync(f.scratchRoot).length === 0);
   assertRetired(processInfo);
+});
+
+test('a background child cannot outlive a program that exits normally', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', `
+import os
+import time
+child = os.fork()
+if child == 0:
+    os.close(1)
+    os.close(2)
+    time.sleep(30)
+    os._exit(0)
+print(child, os.getpgrp())
+`);
+  const result = await f.run();
+  assert.equal(result.status, 0, result.stderr);
+  const [pid, group] = result.stdout.trim().split(' ').map(Number);
+  await waitFor(() => {
+    try { process.kill(-group, 0); } catch (error) { if (error.code === 'ESRCH') return true; throw error; }
+  });
+  assertRetired({ pid, group });
+});
+
+test('memory and process limits cover the whole group', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', `
+import os
+import sys
+import time
+for index in range(int(sys.argv[1])):
+    if os.fork() == 0:
+        buffer = b'x' * (int(sys.argv[2]) * 1024 * 1024)
+        time.sleep(10)
+        os._exit(0)
+time.sleep(10)
+`);
+  // Each child alone stays below the limit.
+  await assert.rejects(f.run({ args: ['4', '40'], memoryKiB: 130 * 1024 }), { message: 'protected_program_memory_limit' });
+  await assert.rejects(f.run({ args: ['36', '0'] }), { message: 'protected_program_process_limit' });
+  assert.deepEqual(readdirSync(f.scratchRoot), []);
+});
+
+test('local time and named time zones match the host', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', `
+from datetime import datetime
+from zoneinfo import ZoneInfo
+print(datetime.now().astimezone().utcoffset(), datetime(2027, 1, 1, tzinfo=ZoneInfo('Asia/Shanghai')).utcoffset())
+`);
+  const result = await f.run();
+  assert.equal(result.status, 0, result.stderr);
+  const local = execFileSync(f.python, ['-c', 'from datetime import datetime;print(datetime.now().astimezone().utcoffset())'], { encoding: 'utf8' }).trim();
+  assert.equal(result.stdout.trim(), `${local} 8:00:00`);
+});
+
+// CI and local runs set this to the result environment used in production.
+const resultPython = process.env.PROTECTED_PROGRAM_TEST_PYTHON;
+test('the configured virtual environment works in the program and its children', { skip: process.platform !== 'darwin' || !resultPython }, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', `
+import os
+import subprocess
+import sys
+from openpyxl import Workbook, load_workbook
+import matplotlib
+matplotlib.use('Agg')
+from matplotlib import pyplot as plt
+target = os.path.join(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'book.xlsx')
+book = Workbook()
+book.active['A1'] = 42
+book.save(target)
+assert load_workbook(target).active['A1'].value == 42
+plt.plot([1, 2], [6, 12])
+plt.savefig(os.path.join(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'chart.png'))
+print(subprocess.run([sys.executable, '-c', 'import pandas, openpyxl; print("child")'],
+                     capture_output=True, text=True, check=True).stdout.strip())
+`);
+  const result = await f.run({ python: resultPython, outputNames: ['book.xlsx', 'chart.png'], deadlineMs: Date.now() + 30_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'child');
+  assert.deepEqual(result.artifacts.map(file => file.name), ['book.xlsx', 'chart.png']);
+});
+
+test('the host probes a venv without executing site startup files', macOnly, async t => {
+  const f = makeFixture(t);
+  const venv = join(f.root, 'venv');
+  const marker = join(f.root, 'started.txt');
+  execFileSync(f.python, ['-Im', 'venv', '--without-pip', venv]);
+  const python = join(venv, 'bin', 'python3');
+  const site = execFileSync(python, ['-Ic', 'import sysconfig; print(sysconfig.get_path("purelib"))'], {
+    encoding: 'utf8',
+  }).trim();
+  writeFileSync(join(site, 'fixture.pth'), `import pathlib; pathlib.Path(${JSON.stringify(marker)}).write_text('synthetic')\n`);
+  f.put('main.py', 'print("synthetic")');
+  const result = await f.run({ python });
+  assert.equal(result.status, 0, result.stderr);
+  assert.throws(() => readFileSync(marker), { code: 'ENOENT' });
+});
+
+test('runtime limits default to report-scale values and reject values above host ceilings', macOnly, async t => {
+  const f = makeFixture(t);
+  f.put('main.py', 'import resource; print(resource.getrlimit(resource.RLIMIT_CPU)[0])');
+  const result = await f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), '300');
+  const invalid = { message: 'protected_program_invalid_input' };
+  await assert.rejects(f.run({ durationMs: 20 * 60_000 + 1 }), invalid);
+  await assert.rejects(f.run({ cpuSeconds: 20 * 60 + 1 }), invalid);
+  await assert.rejects(f.run({ memoryKiB: 2 * 1024 * 1024 + 1 }), invalid);
 });
