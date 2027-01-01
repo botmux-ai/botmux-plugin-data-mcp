@@ -281,7 +281,7 @@ export async function runProtectedProgram({
       entry: join(paths.input, entry), input: paths.input, args, packages: runtime.packages,
       cpuSeconds, maxFileBytes: MAX_FILE_BYTES, replay,
     }), { flag: 'wx', mode: 0o400 });
-    if (onSnapshot) onSnapshot(programFiles);
+    if (onSnapshot) onSnapshot(programFiles, paths.input);
     const result = await execute(runtime, root, paths, deadline, signal, memoryKiB, queryChannel);
     checkLive(deadline, signal);
     const artifacts = [];

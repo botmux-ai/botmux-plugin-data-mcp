@@ -1,5 +1,6 @@
 """Validate inactive output formats in a separate sandbox."""
 import csv
+import io
 from pathlib import Path, PurePosixPath
 import re
 import resource
@@ -15,8 +16,6 @@ MAX_FILE = 8 * 1024 * 1024
 MAX_TOTAL = 16 * 1024 * 1024
 LIMIT_FILES = 6
 NUMBER = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?%?')
-ACTIVE_TEXT = re.compile(r'@|[a-z][a-z0-9.+-]*://|\b(?:www\.|mailto:|lark:|feishu:)|'
-                         r'//[a-z0-9-]+\.|\b(?:tel|sms|data|javascript|file):|(?:[\w-]+\.)+[a-z]{2,63}\b', re.I)
 XLSX_ACTIVE = re.compile(r'(?:^|/)(?:externallinks|connections|querytables|embeddings|activex|'
                          r'ctrlprops|macrosheets|vbaproject|customui|webextensions|richdata)', re.I)
 SAFE_FUNCTIONS = frozenset('SUM SUMIF SUMIFS SUMPRODUCT COUNT COUNTA COUNTIF COUNTIFS AVERAGE AVERAGEIF '
@@ -25,7 +24,9 @@ SAFE_FUNCTIONS = frozenset('SUM SUMIF SUMIFS SUMPRODUCT COUNT COUNTA COUNTIF COU
                            'XMATCH INDEX VLOOKUP XLOOKUP HLOOKUP LOOKUP SORT FILTER UNIQUE SEQUENCE '
                            'ROWS COLUMNS ROW COLUMN DATE YEAR MONTH DAY DAYS WEEKDAY TEXT LEFT RIGHT '
                            'MID LEN TRIM CONCAT CONCATENATE TEXTJOIN MOD INT FLOOR CEILING POWER SQRT '
-                           'EXP LN LOG LOG10 SIGN SUBTOTAL SUMSQ'.split())
+                           'EXP LN LOG LOG10 SIGN SUBTOTAL SUMSQ LARGE SMALL RANK RANK.EQ PERCENTILE QUARTILE '
+                           'TODAY NOW EOMONTH EDATE DATEDIF WEEKNUM NETWORKDAYS WORKDAY VALUE TRUNC ISBLANK '
+                           'ISERROR ISNUMBER CHOOSE SWITCH AGGREGATE SUBSTITUTE FIND SEARCH UPPER LOWER'.split())
 PDF_ACTIVE = frozenset('/A /AA /OpenAction /URI /JavaScript /JS /Launch /SubmitForm /ImportData /GoToR '
                        '/GoToE /EmbeddedFiles /EmbeddedFile /RichMedia /Movie /Sound /3D /AcroForm '
                        '/XFA /FileAttachment /Filespec /FDF /Rendition /Screen /Action /PieceInfo /GoTo /Named '
@@ -47,20 +48,28 @@ def apply_limits():
         resource.setrlimit(resource.RLIMIT_NPROC, (16, 16))
 
 
+def formula_like(cell):
+    text = unicodedata.normalize('NFKC', cell).lstrip().lstrip('\ufeff').lstrip()
+    # "-", "+66 81..." and "-3.2%" are ordinary report text, not formulas.
+    return text.startswith(('=', '@')) or (text.startswith(('+', '-'))
+        and not NUMBER.fullmatch(text) and re.search(r'[(|!=]', text) is not None)
+
+
 def validate_csv(path):
-    with path.open(encoding='utf-8-sig', newline='') as stream:
-        for row in csv.reader(stream, strict=True):
-            for cell in row:
-                stripped = unicodedata.normalize('NFKC', cell).lstrip().lstrip('\ufeff').lstrip()
-                if stripped.startswith(('=', '@')) or (stripped.startswith(('+', '-'))
-                        and not NUMBER.fullmatch(stripped)):
-                    reject()
-                if ACTIVE_TEXT.search(stripped):
-                    reject()
+    raw = path.read_bytes()
+    rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline=''), strict=True))
+    if not any(formula_like(cell) for row in rows for cell in row):
+        return
+    # Keep the value visible but prevent a spreadsheet from evaluating it.
+    with path.open('w', encoding='utf-8-sig' if raw.startswith(b'\xef\xbb\xbf') else 'utf-8', newline='') as stream:
+        csv.writer(stream).writerows([["'" + cell if formula_like(cell) else cell for cell in row] for row in rows])
 
 
 def validate_formula(formula):
     clean = re.sub(r'"(?:[^"]|"")*"', '""', formula)
+    # Sheet names may contain parentheses, as in '汇总(周)'!A1. A quoted name
+    # with brackets is an external workbook and stays for the check below.
+    clean = re.sub(r"'(?:[^'\[\]]|'')*'!", 'S!', clean)
     # Forbid external workbooks, DDE, add-ins and functions outside the
     # calculation allowlist. Quoted labels are not evaluated as expressions.
     if re.search(r'[\[\]|\\@{}]', clean):
@@ -104,8 +113,6 @@ def validate_xlsx(path):
                         reject()
                 if kind in ('f', 'formula1', 'formula2', 'definedName') and node.text:
                     validate_formula(node.text)
-                if kind in ('t', 'v') and node.text and ACTIVE_TEXT.search(unicodedata.normalize('NFKC', node.text)):
-                    reject()
                 if kind in ('externalReference','externalLink','webPr','externalData','oleObject','control','hyperlink'):
                     reject()
 
@@ -173,9 +180,6 @@ def validate_pdf(path):
                 pending.extend(value.values())
             elif isinstance(value, ArrayObject):
                 pending.extend(value)
-        for page in pdf.pages:
-            if ACTIVE_TEXT.search(page.extract_text() or ''):
-                reject()
 
 
 def check_outputs(directory):

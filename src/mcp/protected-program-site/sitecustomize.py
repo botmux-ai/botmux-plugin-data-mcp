@@ -1,7 +1,9 @@
 """Lets every Python process of one protected program reach its query channel."""
 
+import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -17,7 +19,7 @@ def use_sandbox_commands():
     def start(self, args, *positional, **options):
         if not positional and not options.get('shell') and not options.get('executable') and isinstance(args, (list, tuple)) and args:
             command = os.path.basename(os.fsdecode(args[0]))
-            if command == 'python3':
+            if re.fullmatch(r'python(3(\.\d+)?)?', command):
                 args = [sys.executable, *args[1:]]
             if command == 'lark-cli':
                 args = [sys.executable, '-IBS', replay, *args[1:]]
@@ -29,12 +31,25 @@ def use_sandbox_commands():
 def install_failure_status():
     previous = sys.excepthook
 
+    def report(label, traceback):
+        # The host shows only these fields, in the protected topic.
+        root = os.environ.get('BOTMUX_PROGRAM_ROOT', '')
+        place = {}
+        while traceback is not None:
+            path = traceback.tb_frame.f_code.co_filename
+            if root and path.startswith(root + os.sep):
+                place = {'file': os.path.relpath(path, root), 'line': traceback.tb_lineno}
+            traceback = traceback.tb_next
+        print('\x1e' + json.dumps({'error': label, **place}), file=sys.stderr, flush=True)
+
     def handle(kind, error, traceback):
         if isinstance(error, protected_program_query.ProgramQueryError):
+            report(error.issues[0] if error.issues else error.code, traceback)
             sys.exit(71)
         if isinstance(error, subprocess.CalledProcessError) and error.returncode in (71, 72):
             sys.exit(error.returncode)
         previous(kind, error, traceback)
+        report(kind.__name__, traceback)
 
     sys.excepthook = handle
 

@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHmac, createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { prepareProgramMarkdown, programFilename } from '../result-agent/program-markdown.js';
+import { prepareProgramMarkdown, programFilename, programSourceUrls } from '../result-agent/program-markdown.js';
 import { RESULT_PREPARATION_BUDGET_MS } from '../result-agent/execution-budget.js';
 import { prepareHostResultDelivery } from './host-result-delivery.js';
 import { runProtectedProgramWithQueries } from './program-query-channel.js';
@@ -15,16 +15,16 @@ const HELPER = fileURLToPath(new URL('./protected-program-files.py', import.meta
 const STAGE_TTL = 60 * 60_000;
 const stagePattern = /^data-mcp-input-[a-f0-9]{64}$/u;
 const claimedInputPattern = /^input-[a-f0-9-]{36}$/u;
-const supportedReads = new Set([
-  'sheets +cells-get', 'sheets +csv-get', 'sheets +table-get', 'docs +fetch',
-  'base +record-list', 'base +record-get', 'base +record-search',
-  'bitable +record-list', 'bitable +record-get', 'bitable +record-search',
-]);
+// Replay never runs a command, so any read shape is safe. Writes are refused
+// because a replayed success would make the program believe it had written.
+const readCommand = ([, action]) => action === 'GET'
+  || /^\+(?:fetch|read|info|[a-z-]+-(?:get|list|search|info|read))$/u.test(action);
 const failures = {
   program: '程序运行失败。请检查入口、参数和脚本依赖后重试。',
   query: '查询失败或结果不完整。请检查数据源、查询权限和查询范围。',
   replay: '飞书预读数据不可用。请确认读操作已成功，且文件和命令声明属于本轮。',
   output: '程序结果无法投递。请检查声明的附件、文件格式和输出内容。',
+  memory: '程序占用内存过多，已停止本次运行。请缩小处理范围后重试。',
   timeout: '程序超时，已停止本次运行。请缩小处理范围后重试。',
 };
 const noContent = '本次没有需要发送的内容';
@@ -182,7 +182,7 @@ function validateRequest(args) {
       || !Array.isArray(read.argv) || read.argv.length > 64 || read.argv.length < 3
       || read.argv.some(arg => typeof arg !== 'string' || arg.includes('\0'))
       || Buffer.byteLength(JSON.stringify(read.argv)) > 8192
-      || !supportedReads.has(read.argv.slice(0, 2).join(' '))) throw new Error('protected_program_invalid_replay');
+      || !readCommand(read.argv)) throw new Error('protected_program_invalid_replay');
     const signature = JSON.stringify(read.argv);
     if (signatures.has(signature)) throw new Error('protected_program_invalid_replay');
     signatures.add(signature);
@@ -222,9 +222,21 @@ function deliver(context, markdown, artifacts, failed) {
   }
 }
 
+// The program controls its stderr, so accept only this fixed shape. It reaches
+// the protected topic, never the outer model.
+function failureDetail(stderr) {
+  try {
+    const { error, file, line } = JSON.parse(stderr.slice(stderr.lastIndexOf('\x1e') + 1).split('\n', 1)[0]);
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,79}$/u.test(error)) return '';
+    return protectedProgramRelativePath(file) && Number.isSafeInteger(line)
+      ? `\n\n位置：${file} 第 ${line} 行（${error}）` : `\n\n原因代码：${error}`;
+  } catch { return ''; }
+}
+
 export async function deliverProtectedProgram({ context, args, runtimeConfig, signal }) {
   let claimed;
   let changed = false;
+  let sourceUrls = [];
   const withNotice = text => changed ? `${text}\n\n${changedNotice}`.trimStart() : text;
   try {
     const dirs = directories(context);
@@ -236,24 +248,28 @@ export async function deliverProtectedProgram({ context, args, runtimeConfig, si
     const result = await runProtectedProgramWithQueries({
       program: { ...input, python, sourceRoot: dirs.code, staged, durationMs, memoryKiB, cpuSeconds, signal,
         deadlineMs: Date.now() + RESULT_PREPARATION_BUDGET_MS, scratchRoot: dirs.store, validateArtifacts: true,
-        onSnapshot: files => { changed = noteScheduleChange(context, dirs.store, files); },
+        onSnapshot: (files, directory) => {
+          changed = noteScheduleChange(context, dirs.store, files);
+          sourceUrls = programSourceUrls(files.map(({ name }) => readFileSync(join(directory, name), 'utf8')));
+        },
       }, caller: context.caller, runtimeConfig, maxQueries, maxResultBytes,
     });
     if (signal?.aborted) return undefined;
     if (result.status !== 0) {
       const stage = result.status === 71 ? 'query' : result.status === 72 ? 'replay' : 'program';
-      return deliver(context, withNotice(failures[stage]), [], true);
+      return deliver(context, withNotice(failures[stage] + failureDetail(result.stderr)), [], true);
     }
     const stdout = result.stdout.trim();
-    const markdown = stdout ? prepareProgramMarkdown(stdout, result.artifacts.map(file => file.name))
+    const markdown = stdout ? prepareProgramMarkdown(stdout, result.artifacts.map(file => file.name), sourceUrls)
       : result.artifacts.length ? '' : noContent;
     return deliver(context, withNotice(markdown), result.artifacts, false);
   } catch (error) {
     if (signal?.aborted) return undefined;
     const stage = ({ protected_program_invalid_replay: 'replay', protected_program_invalid_output: 'output',
-      protected_program_timeout: 'timeout' })[error?.message] ?? 'program';
+      protected_program_timeout: 'timeout', protected_program_memory_limit: 'memory' })[error?.message] ?? 'program';
     return deliver(context, withNotice(failures[stage]), [], true);
   } finally {
-    if (claimed) claimed.retire();
+    // A failed cleanup must not replace a prepared delivery. The sweep retries it.
+    try { claimed?.retire(); } catch {}
   }
 }

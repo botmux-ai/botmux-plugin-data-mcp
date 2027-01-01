@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { prepareProgramMarkdown, programSourceUrls } from '../src/result-agent/program-markdown.js';
 import { programSettings, protectedProgramContext, programStageDirectory, sweepProgramStages } from '../src/mcp/protected-program-delivery.js';
 
 const python = process.env.PROTECTED_PROGRAM_TEST_PYTHON ?? execFileSync('/usr/bin/which', ['python3'], { encoding: 'utf8' }).trim();
@@ -159,7 +160,9 @@ test('rejected paths, active output and private exceptions yield fixed topic mes
   const ws = workspace(t);
   const api = mcp(t, ws);
   ws.script('raise RuntimeError(' + JSON.stringify(fixtureMarker) + ')');
-  assert.match(delivery(await api.submit()).markdown, /^程序运行失败/u);
+  const crash = delivery(await api.submit()).markdown;
+  assert.match(crash, /^程序运行失败[^]*位置：main\.py 第 1 行（RuntimeError）$/u);
+  assert.ok(!crash.includes(fixtureMarker));
   ws.script('from protected_program_query import ProgramQueryError\nraise ProgramQueryError(' + JSON.stringify(fixtureMarker) + ')');
   assert.match(delivery(await api.submit()).markdown, /^查询失败/u);
   ws.script('from protected_program_query import ProgramQueryError\nraise ProgramQueryError(' + JSON.stringify(fixtureMarker) + ')', 'child.py');
@@ -172,8 +175,11 @@ test('rejected paths, active output and private exceptions yield fixed topic mes
   assert.match(delivery(await api.submit({ lark_reads: [fixtures[0]] })).markdown, /^飞书预读数据不可用/u);
   assert.equal(existsSync(stage), false);
   assert.match(delivery(await api.submit({ source_root: ws.root })).markdown, /^程序运行失败/u);
-  ws.script('import os\nfrom pathlib import Path\n(Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"]) / "report.csv").write_text("=1+2\\n")');
-  assert.match(delivery(await api.submit({ output_files: ['report.csv'] })).markdown, /^程序结果无法投递/u);
+  ws.script('import os\nfrom pathlib import Path\n(Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"]) / "report.csv").write_text("=1+2,-,+66 812,-3%,ABC Co.Ltd\\n")');
+  const sheet = delivery(await api.submit({ output_files: ['report.csv'] }));
+  assert.equal(readFileSync(sheet.files[0].path, 'utf8').trim(), "'=1+2,-,+66 812,-3%,ABC Co.Ltd");
+  ws.script('import os\nfrom pathlib import Path\n(Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"]) / "report.png").write_text("synthetic")');
+  assert.match(delivery(await api.submit({ output_files: ['report.png'] })).markdown, /^程序结果无法投递/u);
   ws.script('print("![value](https://example.invalid/path)")');
   assert.ok(!delivery(await api.submit()).markdown.includes('https://example.invalid'));
 });
@@ -229,3 +235,44 @@ test('scheduled revisions compare program bytes across restarts, outside the mod
   assert.equal(result.markdown, 'SYNTHETIC_GENERATED_REPORT\n\n程序自上次运行后有改动');
   assert.equal(delivery(await mcp(t, ws).submit({}, schedule('fourth', 'another-task'))).markdown, 'SYNTHETIC_GENERATED_REPORT');
 });
+
+test('report text arrives exactly, and only links written in the program stay clickable', mac, async t => {
+  for (const text of ['面积 10² 平方，①第一点（已核对）！', '> 引用', 'ABC Co.Ltd <5% 且 >3%', '联系 a@example.invalid',
+    '| A | 1,000.50 |', "<font color='red'>-3.2%</font>"]) assert.equal(prepareProgramMarkdown(text, []), text);
+  assert.equal(prepareProgramMarkdown('<at id=all></at><script>', []), '‹at id=all>‹/at>‹script>');
+  const chart = values => '```vega-lite\n' + JSON.stringify({ mark: 'bar', data: { values } }) + '\n```';
+  assert.ok(prepareProgramMarkdown(chart([{ 率: '10²（%）' }]), []).includes('10²（%）'));
+  assert.throws(() => prepareProgramMarkdown(chart([{ a: 1 }]).replace('"mark":"bar"',
+    '"mark":"image","layer":[{"data":{"url":"\\u0068ttps://example.invalid/x"}}]'), []), /invalid_output/);
+  const fixed = 'https://example.invalid/board';
+  assert.deepEqual(programSourceUrls([`print("[x](${fixed})")`]), [fixed]);
+  const ws = workspace(t);
+  ws.script(`print("[看板](${fixed})")\nprint("[x](" + "https:" + "//example.invalid/?d=42)")\n`);
+  const { markdown } = delivery(await mcp(t, ws).submit());
+  assert.ok(markdown.includes(`[看板](${fixed})`));
+  assert.ok(!markdown.includes('https://example.invalid/?d=42'));
+});
+
+test('workbooks keep ordinary names and sheet titles but refuse external references',
+  { skip: process.platform !== 'darwin' || !process.env.PROTECTED_PROGRAM_TEST_PYTHON }, async t => {
+    const ws = workspace(t);
+    const api = mcp(t, ws);
+    const book = formula => `import os
+from openpyxl import Workbook
+book = Workbook()
+sheet = book.active
+sheet.title = '汇总(周)'
+sheet.append(['商户', '额'])
+sheet.append(['ABC Co.Ltd', 1])
+sheet.append(['a@example.invalid', ${JSON.stringify(formula)}])
+sheet.auto_filter.ref = 'A1:B3'
+sheet.print_area = 'A1:B3'
+book.save(os.path.join(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'report.xlsx'))
+`;
+    ws.script(book("=SUM('汇总(周)'!B2:B2)"));
+    assert.equal(delivery(await api.submit({ output_files: ['report.xlsx'] })).files[0].name, 'report.xlsx');
+    for (const formula of ["='[other.xlsx]S'!A1", '=WEBSERVICE("x")']) {
+      ws.script(book(formula));
+      assert.match(delivery(await api.submit({ output_files: ['report.xlsx'] })).markdown, /^程序结果无法投递/u);
+    }
+  });
