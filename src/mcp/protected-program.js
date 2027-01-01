@@ -1,10 +1,13 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const HELPER = fileURLToPath(new URL('./protected-program.py', import.meta.url));
+const QUERY_SITE = fileURLToPath(new URL('./protected-program-site', import.meta.url));
+const execFileAsync = promisify(execFile);
 const SANDBOX = '/usr/bin/sandbox-exec';
 const ENV = { PATH: '/usr/bin:/bin', LANG: 'C' };
 const MAX_INPUT_FILES = 64;
@@ -93,7 +96,7 @@ function snapshot(binary, source, destination, files, deadline, signal, kind) {
   }
 }
 
-function sandboxProfile(runtime, { work, output, input, control }) {
+function sandboxProfile(runtime, { work, output, input, control }, queries) {
   const quote = JSON.stringify;
   const system = ['/System/Library', '/usr/lib', '/usr/share/locale', '/private/var/db/dyld'];
   const timezones = ['/usr/share/zoneinfo', '/usr/share/zoneinfo.default', '/private/var/db/timezone'];
@@ -126,36 +129,57 @@ function sandboxProfile(runtime, { work, output, input, control }) {
     '(allow file-write-data (literal "/dev/null"))',
     '(allow file-read-metadata (literal "/etc") (literal "/var"))',
     `(allow file-read* (literal ${quote(control)}))`,
+    ...(queries ? [`(allow file-read* (subpath ${quote(realpathSync(QUERY_SITE))}))`] : []),
     ...reads.map(path => `(allow file-read* file-map-executable (subpath ${quote(path)}))`),
     ...timezones.map(path => `(allow file-read* (subpath ${quote(path)}))`),
     ...[work, output].map(path => `(allow file-read* file-write-create file-write-data file-write-unlink (subpath ${quote(path)}))`),
   ].join('\n');
 }
 
-function execute(runtime, root, paths, deadline, signal, memoryKiB) {
+function execute(runtime, root, paths, deadline, signal, memoryKiB, queryChannel) {
   checkLive(deadline, signal);
   const launch = join(root, 'launch.json');
   writeFileSync(launch, JSON.stringify({
-    command: [SANDBOX, '-p', sandboxProfile(runtime, paths), runtime.executable, '-IBS', HELPER, 'run', paths.control],
-    deadlineMs: deadline, root, memoryKiB, maxProcesses: MAX_PROCESSES,
+    command: [SANDBOX, '-p', sandboxProfile(runtime, paths, !!queryChannel), runtime.executable, '-IBS', HELPER, 'run', paths.control],
+    deadlineMs: deadline, root, memoryKiB, maxProcesses: MAX_PROCESSES, queries: !!queryChannel,
   }), { flag: 'wx', mode: 0o400 });
+  const queryLock = join(paths.work, '.query-lock');
+  if (queryChannel) writeFileSync(queryLock, '', { flag: 'wx', mode: 0o600 });
   const hostTimezone = process.env.TZ;
   const timezone = hostTimezone && hostTimezone.split('/').every(part => /^[A-Za-z0-9_+-][A-Za-z0-9_+.-]*$/u.test(part))
     ? { TZ: hostTimezone } : {};
   return new Promise((resolve, reject) => {
     const child = spawn(runtime.binary, ['-IBS', HELPER, 'supervise', launch, String(process.pid)], {
       cwd: paths.work,
-      env: { ...ENV, ...timezone, HOME: paths.work, TMPDIR: paths.work, BOTMUX_PROGRAM_OUTPUT_DIR: paths.output },
-      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+      env: { ...ENV, ...timezone, HOME: paths.work, TMPDIR: paths.work, BOTMUX_PROGRAM_OUTPUT_DIR: paths.output,
+        ...(queryChannel ? { BOTMUX_PROGRAM_QUERY_FD: '4', BOTMUX_PROGRAM_QUERY_LOCK: queryLock } : {}) },
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe', ...(queryChannel ? ['pipe'] : [])],
       detached: true,
     });
     const buffers = { stdout: [], stderr: [] };
+    const queryLifetime = new AbortController();
+    const queryStream = child.stdio[4];
     let control = '';
+    let outcome;
+    let programPid;
     let bytes = 0;
     let stopped;
+    const closeQueries = () => {
+      queryLifetime.abort();
+      queryStream?.destroy();
+    };
     const stop = reason => {
       stopped ??= reason;
+      closeQueries();
       child.stdin.end();
+    };
+    const assertQueryActive = async () => {
+      checkLive(deadline, queryLifetime.signal);
+      const { stdout } = await execFileAsync('/bin/ps', ['-o', 'stat=', '-p', String(programPid)], {
+        env: ENV, timeout: 500, maxBuffer: 1024, signal: queryLifetime.signal,
+      });
+      if (!stdout.trim() || stdout.trim().startsWith('Z')) throw fail('query_channel_closed');
+      checkLive(deadline, queryLifetime.signal);
     };
     const abort = () => stop('cancelled');
     const deadlineTimer = setTimeout(() => stop('timeout'), Math.max(1, deadline - Date.now()));
@@ -170,24 +194,43 @@ function execute(runtime, root, paths, deadline, signal, memoryKiB) {
       });
     }
     child.stdin.on('error', () => {});
+    queryStream?.on('error', closeQueries);
+    queryStream?.once('close', () => queryLifetime.abort());
     child.stdio[3].setEncoding('utf8').on('data', chunk => {
-      if (control.length + chunk.length > 128) stop('runtime_unavailable');
-      else control += chunk;
+      if (control.length + chunk.length > 512) { stop('runtime_unavailable'); return; }
+      control += chunk;
+      for (let newline; (newline = control.indexOf('\n')) !== -1;) {
+        try {
+          const frame = JSON.parse(control.slice(0, newline));
+          control = control.slice(newline + 1);
+          if (Number.isSafeInteger(frame.pid) && frame.pid > 0 && queryStream && !programPid && !outcome) {
+            programPid = frame.pid;
+            if (!queryLifetime.signal.aborted) queryChannel(queryStream, {
+              assertActive: assertQueryActive, signal: queryLifetime.signal, deadline,
+            });
+          } else if (frame.retiring === true && queryStream && !outcome) {
+            closeQueries();
+          } else if (!outcome && (Object.hasOwn(frame, 'status') || Object.hasOwn(frame, 'error'))) {
+            outcome = frame;
+            closeQueries();
+          } else stop('runtime_unavailable');
+        } catch { stop('runtime_unavailable'); }
+      }
     });
     child.once('error', () => stop('runtime_unavailable'));
     child.once('close', supervisorStatus => {
       clearTimeout(deadlineTimer);
+      closeQueries();
       signal?.removeEventListener('abort', abort);
       if (stopped) return reject(fail(stopped));
       if (Date.now() >= deadline) return reject(fail('timeout'));
-      let result;
-      try { result = JSON.parse(control); } catch { return reject(fail('runtime_unavailable')); }
-      if (['cancelled', 'timeout', 'memory_limit', 'process_limit', 'monitor_failed', 'cleanup_failed', 'runtime_unavailable'].includes(result.error)) {
-        return reject(fail(result.error));
+      if (control || !outcome) return reject(fail('runtime_unavailable'));
+      if (['cancelled', 'timeout', 'memory_limit', 'process_limit', 'monitor_failed', 'cleanup_failed', 'runtime_unavailable'].includes(outcome.error)) {
+        return reject(fail(outcome.error));
       }
-      if (supervisorStatus !== 0 || !Number.isInteger(result.status)) return reject(fail('runtime_unavailable'));
+      if (supervisorStatus !== 0 || !Number.isInteger(outcome.status)) return reject(fail('runtime_unavailable'));
       resolve({
-        status: result.status,
+        status: outcome.status,
         stdout: Buffer.concat(buffers.stdout).toString('utf8'),
         stderr: Buffer.concat(buffers.stderr).toString('utf8'),
       });
@@ -201,10 +244,11 @@ function execute(runtime, root, paths, deadline, signal, memoryKiB) {
 export async function runProtectedProgram({
   sourceRoot, files, entry, args = [], outputNames = [], python,
   deadlineMs, signal, scratchRoot = tmpdir(), memoryKiB = DEFAULT_MEMORY_KIB, cpuSeconds = DEFAULT_CPU_SECONDS,
-  durationMs = DEFAULT_DURATION_MS,
+  durationMs = DEFAULT_DURATION_MS, queryChannel,
 }) {
   if (process.platform !== 'darwin' || !existsSync(SANDBOX)) throw fail('runtime_unavailable');
   if (!Number.isSafeInteger(deadlineMs) || typeof sourceRoot !== 'string' || !isAbsolute(sourceRoot)
+    || (queryChannel !== undefined && typeof queryChannel !== 'function')
     || !Number.isSafeInteger(memoryKiB) || memoryKiB < 1 || memoryKiB > MAX_MEMORY_KIB
     || !Number.isSafeInteger(cpuSeconds) || cpuSeconds < 1 || cpuSeconds > MAX_CPU_SECONDS
     || !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > MAX_DURATION_MS) throw fail('invalid_input');
@@ -223,7 +267,7 @@ export async function runProtectedProgram({
       entry: join(paths.input, entry), input: paths.input, args, packages: runtime.packages,
       cpuSeconds, maxFileBytes: MAX_FILE_BYTES,
     }), { flag: 'wx', mode: 0o400 });
-    const result = await execute(runtime, root, paths, deadline, signal, memoryKiB);
+    const result = await execute(runtime, root, paths, deadline, signal, memoryKiB, queryChannel);
     checkLive(deadline, signal);
     const artifacts = [];
     if (result.status === 0 && outputNames.length > 0) {

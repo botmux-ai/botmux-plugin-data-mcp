@@ -1,5 +1,5 @@
 import { querySourceFields } from '../result-agent/query-source.js';
-import { defaultSocketPath, resolveEnvFile } from '../compat-config.js';
+import { resolveEnvFile } from '../compat-config.js';
 import { hasSensitiveProcessEnv } from '../process-env-security.js';
 import { safeChartStyleAudit } from '../result-agent/chart-styles.js';
 import { safeClaudeProtocolAudit } from '../result-agent/claude-protocol-audit.js';
@@ -16,7 +16,8 @@ import {storageFailureCode} from './storage-outcome.js';
 import {followupProcessingFailure} from './followup-processing-failure.js';
 import {inspectRegisteredResources} from './registered-resource-inspection.js';
 import { safeNativeTiming } from '../result-agent/native-timing.js';
-import { requestServiceJson } from './service-transport.js';
+import { explicitServiceEndpoint, servicePath, serviceEndpoint, serviceSocketPath, postJsonOverUnixSocket, postJsonOverUrl, parseEnabledDatasourceIds } from './service-dispatch.js';
+import { trustedQueryPlanContext, queryCallerFields } from './query-service-identity.js';
 import { ACCESS_AUDIT_MAX_BYTES, ROW_POLICY_AUDIT_TOOL, ROW_POLICY_DETAILS_TOOL, accessAuditLimitReceipt, isAccessAuditTool, serializeAccessAuditMessage, validAccessAuditId } from './access-audit-response.js';
 import { sanitizeMetadataSearchResult } from './metadata-search-result.js';
 import { safeValidationDiagnostics, validationExceptionGuidance, validationFailureReceipt } from './validation-diagnostics.js';
@@ -43,9 +44,6 @@ import { resolveSignedAppTestProfile, TEST_PROFILE_ALLOWED_KEYS } from './signed
 import { deliverDirectLarkReply, DirectReplyError } from './direct-lark-reply.js';
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-const DEFAULT_SERVICE_BASE_URL = 'http://127.0.0.1:8765';
-const DEFAULT_SERVICE_SOCKET_PATH = defaultSocketPath();
-const INTERNAL_AUTH_HEADER = 'X-Internal-Auth';
 const SENSITIVE_PROCESS_ENV_KEYS = [
   'DATA_MCP_INTERNAL_AUTH_TOKEN',
   'DATA_MCP_RESULT_MODEL_API_KEY',
@@ -323,15 +321,7 @@ const hostRuntimeConfig = Object.freeze({
 if(nonBlankProcessEnv('BOTMUX_PLUGIN_HOME')) startTaskDiagnosticCleanup({pluginHome:nonBlankProcessEnv('BOTMUX_PLUGIN_HOME'),runtimeConfig:hostRuntimeConfig,numericVerification:false});
 
 function enabledDatasourceIds() {
-  const configured = configValue('DATA_MCP_ENABLED_DATASOURCES');
-  if (!configured?.trim()) {
-    throw new Error('DATA_MCP_ENABLED_DATASOURCES is required; configure the datasource identifiers supported by the paired service');
-  }
-  const values = configured.split(',').map(value => value.trim().toLowerCase());
-  if (values.some(value => !/^[a-z0-9][a-z0-9-]*$/.test(value))) {
-    throw new Error('DATA_MCP_ENABLED_DATASOURCES must be a comma-separated list of valid datasource identifiers');
-  }
-  return [...new Set(values)];
+  return parseEnabledDatasourceIds(configValue('DATA_MCP_ENABLED_DATASOURCES'));
 }
 
 function requestedDatasourceId(value, datasourceIds) {
@@ -418,14 +408,6 @@ function lastSubmittedQuery(caller) {
     const identity = activeResultIdentity(caller);
     return resultStoreFor(caller).lastSubmittedQuery(identity);
   } catch { return undefined; }
-}
-
-function trustedQueryPlanContext() {
-  const sessionId = nonBlankProcessEnv('BOTMUX_SESSION_ID');
-  if (sessionId) return { id: sessionId, source: 'session' };
-
-  const executionId = nonBlankProcessEnv('BOTMUX_EXECUTION_ID');
-  return executionId ? { id: executionId, source: 'execution' } : undefined;
 }
 
 function maskValue(value) {
@@ -636,78 +618,6 @@ function argsFrom(request) {
   return request.params?.arguments && typeof request.params.arguments === 'object'
     ? request.params.arguments
     : {};
-}
-
-function serviceBaseUrl(runtimeConfig) {
-  return (runtimeConfig.value('DATA_MCP_SERVICE_BASE_URL') || DEFAULT_SERVICE_BASE_URL).replace(/\/+$/, '');
-}
-
-function explicitServiceEndpoint(kind, runtimeConfig) {
-  // A selected profile's dedicated Unix socket is the complete service
-  // boundary. Never let a default-profile per-tool URL bypass it.
-  if (runtimeConfig.testProfileSelected) return undefined;
-  if (kind === 'validate') {
-    return runtimeConfig.value('DATA_MCP_VALIDATE_SQL_ENDPOINT');
-  } else if (kind === 'run') {
-    return runtimeConfig.value('DATA_MCP_RUN_QUERY_ENDPOINT') || runtimeConfig.value('DATA_MCP_QUERY_ENDPOINT');
-  }
-  // Snapshot endpoints deliberately have no per-tool environment override.
-  // They must use the same private Unix-socket service boundary as the other tools.
-  return undefined;
-}
-
-function servicePath(kind) {
-  if (kind === 'export') return '/agent/export-query-excel-file';
-  if (kind === 'validate') return '/agent/validate-sql';
-  if (kind === 'run') return '/agent/run-query';
-  if (kind === 'permissionMetadata') return '/agent/run-ck-permission-metadata';
-  if (kind === 'refreshSnapshot') return '/agent/refresh-metadata-snapshot';
-  if (kind === 'searchSnapshot') return '/agent/search-metadata-snapshot';
-  if (kind === 'searchDlcTables') return '/agent/search-dlc-tables';
-  if (kind === 'subjectsByTable') return '/agent/inspect-ck-subjects-by-table';
-  if (kind === 'rowPoliciesByTable') return '/agent/inspect-ck-row-policies-by-table';
-  if (kind === 'rowPolicyDetails') return '/agent/deliver-ck-row-policy-details';
-  if (kind === 'resourcesBySubject') return '/agent/inspect-ck-resources-by-subject';
-  if (kind === 'defaultRoleBaseline') return '/agent/audit-ck-default-role-baseline';
-  throw new Error(`unsupported_service_kind:${String(kind)}`);
-}
-
-function serviceEndpoint(kind, runtimeConfig) {
-  const explicit = explicitServiceEndpoint(kind, runtimeConfig);
-  if (explicit) return explicit;
-  return `${serviceBaseUrl(runtimeConfig)}${servicePath(kind)}`;
-}
-
-function serviceSocketPath(runtimeConfig) {
-  const socketPath = runtimeConfig.value('DATA_MCP_SERVICE_SOCKET_PATH');
-  if (socketPath === 'disabled') return undefined;
-  return socketPath || DEFAULT_SERVICE_SOCKET_PATH;
-}
-
-function serviceHeaders(runtimeConfig) {
-  const headers = { 'content-type': 'application/json' };
-  const token = runtimeConfig
-    ? runtimeConfig.value('DATA_MCP_INTERNAL_AUTH_TOKEN')
-    : hostEnv().DATA_MCP_INTERNAL_AUTH_TOKEN;
-  if (token) {
-    headers[INTERNAL_AUTH_HEADER] = token;
-  }
-  return headers;
-}
-
-function postJsonOverUnixSocket(socketPath, path, payload, runtimeConfig, maxResponseBytes) {
-  return requestServiceJson({socketPath,path,payload,headers:serviceHeaders(runtimeConfig),maxResponseBytes});
-}
-
-function postJsonOverUrl(endpoint, payload, runtimeConfig, maxResponseBytes) {
-  if (endpoint.startsWith('data:')) {
-    return fetch(endpoint, {
-      method: 'POST',
-      headers: serviceHeaders(runtimeConfig),
-      body: JSON.stringify(payload),
-    });
-  }
-  return requestServiceJson({url:endpoint,payload,headers:serviceHeaders(runtimeConfig),maxResponseBytes});
 }
 
 function discardStagedOutboundArtifact(path) {
@@ -1726,17 +1636,7 @@ async function callDataMcpService(kind, caller, args, runtimeConfig, existingSto
     };
   }
   const payload = {
-    request_user_union_id: caller.requestUserUnionId,
-    ...(caller.requestUserOpenId ? { request_user_open_id: caller.requestUserOpenId } : {}),
-    ...(caller.requestLarkAppId ? { request_lark_app_id: caller.requestLarkAppId } : {}),
-    caller_source: caller.callerSource ?? null,
-    caller_sender_type: caller.senderType ?? 'unknown_legacy',
-    // Keep the downstream field name for compatibility. The value is either a
-    // real session id or the host-owned execution id used by a sessionless run.
-    caller_session_id: executionContext.id,
-    caller_task_id: caller.taskId ?? null,
-    caller_turn_id: caller.turnId ?? null,
-    caller_captured_at: caller.capturedAt ?? null,
+    ...queryCallerFields(caller, executionContext.id),
     sql,
     datasource,
     ...(acceptsNodeScope && args.all_nodes === true ? { all_nodes: true } : {}),
@@ -1806,17 +1706,7 @@ async function callDataMcpService(kind, caller, args, runtimeConfig, existingSto
 }
 
 function trustedCallerPayload(caller) {
-  return {
-    request_user_union_id: caller.requestUserUnionId,
-    ...(caller.requestUserOpenId ? { request_user_open_id: caller.requestUserOpenId } : {}),
-    ...(caller.requestLarkAppId ? { request_lark_app_id: caller.requestLarkAppId } : {}),
-    caller_source: caller.callerSource ?? null,
-    caller_sender_type: caller.senderType ?? 'unknown_legacy',
-    caller_session_id: nonBlankProcessEnv('BOTMUX_SESSION_ID') ?? null,
-    caller_task_id: caller.taskId ?? null,
-    caller_turn_id: caller.turnId ?? null,
-    caller_captured_at: caller.capturedAt ?? null,
-  };
+  return queryCallerFields(caller, nonBlankProcessEnv('BOTMUX_SESSION_ID') ?? null);
 }
 
 async function callSnapshotService(kind, caller, payload, runtimeConfig) {

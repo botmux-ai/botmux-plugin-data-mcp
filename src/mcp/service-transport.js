@@ -5,21 +5,26 @@ import { ACCESS_AUDIT_ID_HEADER, validAccessAuditId } from './access-audit-respo
 
 // The same body/error/deadline lifecycle serves Unix sockets and HTTP(S).
 // Never put raw network exceptions, response bodies or credentials in errors.
-export function requestServiceJson({ url, socketPath, path, headers, payload, timeoutMs = RESULT_TOOL_TIMEOUT_MS, maxResponseBytes }) {
+export function requestServiceJson({ url, socketPath, path, headers, payload, timeoutMs = RESULT_TOOL_TIMEOUT_MS, maxResponseBytes, signal }) {
   return new Promise((resolve, reject) => {
     let req, response, timer, settled=false;
+    const cancel = () => finish('cancelled');
     function finish(error, value) {
       if(settled)return;settled=true;clearTimeout(timer);
+      signal?.removeEventListener('abort',cancel);
       if(error){
         const auditId = error === 'limit' ? validAccessAuditId(response?.headers[ACCESS_AUDIT_ID_HEADER]) : undefined;
         req?.destroy();response?.destroy();
         const failure = new Error(error === 'limit' ? 'data_mcp_service_response_too_large'
-          : error === 'timeout' ? 'data_mcp_service_transport_timeout' : 'data_mcp_service_transport_failed');
+          : error === 'timeout' ? 'data_mcp_service_transport_timeout'
+            : error === 'cancelled' ? 'data_mcp_service_transport_cancelled' : 'data_mcp_service_transport_failed');
         if (auditId) failure.auditId = auditId;
         reject(failure);
       }else resolve(value);
     }
     try {
+      if (signal?.aborted) return cancel();
+      signal?.addEventListener('abort',cancel,{once:true});
       if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1)throw new Error();
       if(maxResponseBytes !== undefined && (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1))throw new Error();
       const body=JSON.stringify(payload);
