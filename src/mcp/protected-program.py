@@ -145,8 +145,11 @@ def run():
         site = str(Path(__file__).with_name("protected-program-site"))
         os.environ["PYTHONPATH"] = os.pathsep.join([site, *config["packages"]])
         sys.path.insert(0, site)
-        import protected_program_query
-        protected_program_query.share_with_children()
+        if replay := config.get("replay"):
+            os.environ["BOTMUX_PROGRAM_REPLAY_CONFIG"] = sys.argv[2]
+            os.environ["BOTMUX_PROGRAM_INPUT_DIR"] = replay["directory"]
+        os.environ["BOTMUX_PROGRAM_ROOT"] = config["input"]
+        import sitecustomize
     sys.argv = [str(entry), *config["args"]]
     runpy.run_path(str(entry), run_name="__main__")
 
