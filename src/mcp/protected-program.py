@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -142,6 +143,14 @@ def run():
     os.environ["PYTHONPATH"] = os.pathsep.join(config["packages"])
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ["PYTHONNOUSERSITE"] = "1"
+    query_fd = os.environ.get("BOTMUX_PROGRAM_QUERY_FD")
+    if query_fd is not None:
+        os.set_inheritable(int(query_fd), False)
+        name = "protected_program_query"
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
     sys.argv = [str(entry), *config["args"]]
     runpy.run_path(str(entry), run_name="__main__")
 
@@ -216,6 +225,13 @@ def watch_task(task, owner, launch, deadline):
     return False, "cancelled"
 
 
+def notify_host(frame):
+    try:
+        os.write(3, json.dumps(frame).encode("ascii") + b"\n")
+    except BrokenPipeError:
+        pass
+
+
 def supervise():
     """Own the sandbox PID even if the application that started it exits."""
     launch = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
@@ -227,8 +243,12 @@ def supervise():
     task = None
     try:
         if os.getppid() == owner and time.monotonic() < deadline:
+            query_fds = (4,) if launch["queries"] else ()
             task = subprocess.Popen(launch["command"], stdin=subprocess.DEVNULL,
-                                    env=os.environ, start_new_session=True, close_fds=True)
+                                    env=os.environ, start_new_session=True, pass_fds=query_fds)
+            if query_fds:
+                os.close(4)
+                notify_host({"pid": task.pid})
             exited, reason = watch_task(task, owner, launch, deadline)
         elif os.getppid() == owner:
             reason = "timeout"
@@ -236,6 +256,8 @@ def supervise():
         reason = "runtime_unavailable"
     finally:
         if task is not None:
+            if launch["queries"]:
+                notify_host({"retiring": True})
             if retire(task.pid):
                 code = task.wait()
                 if exited:
@@ -245,7 +267,7 @@ def supervise():
         if os.getppid() != owner:
             discard(launch["root"])
     result = {"status": status} if status is not None else {"error": reason}
-    os.write(3, json.dumps(result).encode("ascii"))
+    notify_host(result)
 
 
 if __name__ == "__main__":
