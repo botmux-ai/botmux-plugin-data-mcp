@@ -120,7 +120,6 @@ function sandboxProfile(runtime, { work, output, input, control, helper: helperP
     // reachable. Do not import system.sb or grant generic Mach lookup.
     '(deny network*)',
     '(deny mach-lookup mach-register)',
-    '(deny file-write-flags)',
     // Children stay in the supervised process group, so it can be measured and
     // retired as a whole. Only the runtime itself can be executed.
     '(allow process-fork)',
@@ -139,7 +138,10 @@ function sandboxProfile(runtime, { work, output, input, control, helper: helperP
     ...(queries ? [`(allow file-read* (subpath ${quote(realpathSync(QUERY_SITE))}))`] : []),
     ...reads.map(path => `(allow file-read* file-map-executable (subpath ${quote(path)}))`),
     ...timezones.map(path => `(allow file-read* (subpath ${quote(path)}))`),
-    ...[work, output].map(path => `(allow file-read* file-write-create file-write-data file-write-unlink (subpath ${quote(path)}))`),
+    ...[work, output].map(path => `(allow file-read* file-write* (subpath ${quote(path)}))`),
+    // Setting timestamps has no operation name of its own, so allow writes as a
+    // group above and refuse the unwanted ones here. The last match wins.
+    '(deny file-write-acl file-write-flags file-write-mount file-write-owner file-write-setugid file-write-umount file-write-xattr)',
   ].join('\n');
 }
 

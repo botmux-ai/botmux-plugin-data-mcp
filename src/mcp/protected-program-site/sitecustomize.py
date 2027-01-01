@@ -76,6 +76,13 @@ def install_failure_status():
     sys.excepthook = handle
 
 
+def keep_file_copies_working():
+    # The sandbox refuses file flags so that cleanup always succeeds.
+    # shutil.copy2 treats that refusal as a failed copy, so skip flags instead.
+    os.chflags = lambda *args, **options: None
+
+
 if 'BOTMUX_PROGRAM_QUERY_FD' in os.environ:
+    keep_file_copies_working()
     use_sandbox_commands()
     install_failure_status()
