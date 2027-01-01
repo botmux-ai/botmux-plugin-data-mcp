@@ -31,7 +31,7 @@ def use_sandbox_commands():
 def install_failure_status():
     previous = sys.excepthook
 
-    def report(label, traceback, error):
+    def report(label, traceback, error, codes=()):
         # The host shows only these fields, in the protected topic.
         root = os.environ.get('BOTMUX_PROGRAM_ROOT', '')
         place = {}
@@ -42,15 +42,33 @@ def install_failure_status():
             traceback = traceback.tb_next
         if isinstance(error, SyntaxError) and root and (error.filename or '').startswith(root + os.sep):
             place = {'file': os.path.relpath(error.filename, root), 'line': error.lineno}
-        print('\x1e' + json.dumps({'error': label, **place}), file=sys.stderr, flush=True)
+        query_codes = [code for code in codes[:17]
+                       if isinstance(code, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,79}', code)]
+        print('\x1e' + json.dumps({'error': label, **place, 'queryCodes': query_codes}), file=sys.stderr, flush=True)
+
+    def captured_query_codes(stderr):
+        if isinstance(stderr, bytes):
+            stderr = stderr[-4096:].decode('utf-8', errors='replace')
+        if not isinstance(stderr, str):
+            return ()
+        _, marker, record = stderr[-4096:].rpartition('\x1e')
+        if marker:
+            try:
+                data = json.loads(record.split('\n', 1)[0])
+                if isinstance(data, dict) and isinstance(data.get('queryCodes'), list):
+                    return data['queryCodes']
+            except ValueError:
+                pass
+        return ()
 
     def handle(kind, error, traceback):
         if isinstance(error, protected_program_query.ProgramQueryError):
-            report('ProgramQueryError', traceback, error)
+            report('ProgramQueryError', traceback, error, (*error.issues[:16], error.code))
             sys.exit(71)
         if isinstance(error, subprocess.CalledProcessError) and error.returncode in (71, 72):
             if error.returncode == 72 or error.stderr is not None:
-                report('CalledProcessError', traceback, error)
+                codes = captured_query_codes(error.stderr) if error.returncode == 71 else ()
+                report('CalledProcessError', traceback, error, codes)
             sys.exit(error.returncode)
         previous(kind, error, traceback)
         report(kind.__name__ if kind.__module__ == 'builtins' else 'Exception', traceback, error)

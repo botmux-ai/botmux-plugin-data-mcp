@@ -7,7 +7,7 @@ import { prepareProgramMarkdown, programFilename, programSourceUrls } from '../r
 import { RESULT_PREPARATION_BUDGET_MS } from '../result-agent/execution-budget.js';
 import { prepareHostResultDelivery } from './host-result-delivery.js';
 import { runProtectedProgramWithQueries } from './program-query-channel.js';
-import { protectedProgramRelativePath } from './protected-program.js';
+import { PROGRAM_STAGED_DIR, protectedProgramRelativePath } from './protected-program.js';
 import { isBoundScheduleCaller } from './scheduled-caller.js';
 
 export const PROGRAM_TOOL = 'run_program_for_user';
@@ -35,16 +35,31 @@ const failures = {
   memory: '程序占用内存过多，已停止本次运行。请缩小处理范围后重试。',
   timeout: '程序超时，已停止本次运行。请缩小处理范围后重试。',
 };
+const permissionFailure = '查询权限不足。请确认当前用户有数据源和相关表的读取权限。';
+const queryFailures = new Map([
+  ['permission_denied', permissionFailure],
+  ['engine_permission_denied', permissionFailure],
+  ['row_policy_permission_denied', permissionFailure],
+  ['dlc_table_search_permission_denied', permissionFailure],
+  ['query_result_truncated', '查询结果不完整，已停止处理。请缩小查询范围或分批查询。'],
+  ['query_count_limit', '已达到本次程序的查询次数上限。请合并查询或缩小处理范围。'],
+  ['query_result_limit', '查询结果超过本次程序的容量上限。请减少列、行或分区。'],
+  ['query_datasource_invalid', '程序指定的数据源未启用。请检查数据源标识。'],
+  ['query_validation_unavailable', '查询校验服务暂不可用。请稍后重试。'],
+  ['query_validation_failed', '查询未通过校验。请检查 SQL、字段和过滤条件。'],
+  ['query_execution_unknown', '查询执行结果未知。请先核对本次执行状态。'],
+  ['query_numeric_value_invalid', '查询返回了无法解析的数字。请检查字段类型。'],
+]);
 const noContent = '本次没有需要发送的内容';
 const changedNotice = '程序自上次运行后有改动';
 
 export const programToolSchema = {
   name: PROGRAM_TOOL,
-  description: 'Submit a protected Python program. Use application-relative code paths. Stage successfully pre-read Lark CLI stdout and group files in the directory returned by data_mcp_identity_probe for this turn. Lark invocations use the exact declared argv. The user receives the result in the original topic.',
+  description: 'Submit a protected Python program. Use application-relative paths or a .staged/ entry explicitly declared in staged_files. Put temporary scripts and successfully pre-read Lark CLI output in the directory returned by data_mcp_identity_probe for this turn. Lark invocations use the exact declared argv. The user receives the result in the original topic.',
   inputSchema: {
-    type: 'object', required: ['files', 'entry'], additionalProperties: false,
+    type: 'object', required: ['entry'], additionalProperties: false,
     properties: {
-      files: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string' } },
+      files: { type: 'array', maxItems: 64, items: { type: 'string' } },
       entry: { type: 'string' },
       args: { type: 'array', maxItems: 64, items: { type: 'string' } },
       staged_files: { type: 'array', maxItems: 64, items: { type: 'string' } },
@@ -179,8 +194,8 @@ function validateRequest(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key => !allowed.includes(key))) {
     throw new Error('protected_program_invalid_input');
   }
-  const { files, entry, args: programArgs = [], output_files: outputs = [], staged_files: staged = [], lark_reads: reads = [] } = args;
-  if (!Array.isArray(files) || !files.every(path => protectedProgramRelativePath(path) && path.split('/')[0] !== '.staged')
+  const { files = [], entry, args: programArgs = [], output_files: outputs = [], staged_files: staged = [], lark_reads: reads = [] } = args;
+  if (!Array.isArray(files) || !files.every(path => protectedProgramRelativePath(path) && path.split('/')[0] !== PROGRAM_STAGED_DIR)
     || !Array.isArray(outputs) || !outputs.every(programFilename)) throw new Error('protected_program_invalid_input');
   if (!Array.isArray(reads) || reads.length > 32 || !Array.isArray(staged)
     || !staged.every(protectedProgramRelativePath)) throw new Error('protected_program_invalid_replay');
@@ -197,7 +212,8 @@ function validateRequest(args) {
   }
   const stagedFiles = [...new Set([...staged, ...reads.map(read => read.file)])];
   if (stagedFiles.length + files.length > 64) throw new Error('protected_program_invalid_replay');
-  return { files, entry, args: programArgs, outputNames: outputs, stagedFiles, reads };
+  const stagedScripts = staged.filter(path => path.endsWith('.py'));
+  return { files, entry, args: programArgs, outputNames: outputs, stagedFiles, stagedScripts, reads };
 }
 
 function noteScheduleChange(context, store, files) {
@@ -237,16 +253,29 @@ const failureTypes = new Set(['ArithmeticError', 'AssertionError', 'AttributeErr
   'ModuleNotFoundError', 'NameError', 'OSError', 'OverflowError', 'PermissionError', 'ProgramQueryError',
   'RuntimeError', 'SyntaxError', 'TabError', 'TimeoutError', 'TypeError', 'UnicodeDecodeError',
   'ValueError', 'ZeroDivisionError', 'Exception']);
-function failureDetail(stderr, sourceLines) {
+function failureMetadata(stderr) {
   try {
     const marker = stderr.lastIndexOf('\x1e');
-    if (marker < 0) return '';
-    const { error, file, line } = JSON.parse(stderr.slice(marker + 1).split('\n', 1)[0]);
-    const label = failureTypes.has(error) ? error : 'Exception';
-    const hasLocation = typeof file === 'string' && /^[\p{L}\p{N}_ .\/-]+\.py$/u.test(file)
-      && Number.isSafeInteger(line) && line > 0 && line <= sourceLines.get(file);
-    return hasLocation ? `\n\n位置：${file} 第 ${line} 行（${label}）` : `\n\n错误类型：${label}`;
-  } catch { return ''; }
+    return marker < 0 ? null : JSON.parse(stderr.slice(marker + 1).split('\n', 1)[0]);
+  } catch { return null; }
+}
+
+function failureDetail(metadata, sourceLines) {
+  if (!metadata) return '';
+  const { error, file, line } = metadata;
+  const label = failureTypes.has(error) ? error : 'Exception';
+  const hasLocation = typeof file === 'string' && /^[\p{L}\p{N}_ .\/-]+\.py$/u.test(file)
+    && Number.isSafeInteger(line) && line > 0 && line <= sourceLines.get(file);
+  return hasLocation ? `\n\n位置：${file} 第 ${line} 行（${label}）` : `\n\n错误类型：${label}`;
+}
+
+function queryFailureMessage(metadata) {
+  if (Array.isArray(metadata?.queryCodes)) {
+    for (const code of metadata.queryCodes.slice(0, 17)) {
+      if (queryFailures.has(code)) return queryFailures.get(code);
+    }
+  }
+  return failures.query;
 }
 
 export async function deliverProtectedProgram({ context, args, runtimeConfig, signal }) {
@@ -258,9 +287,9 @@ export async function deliverProtectedProgram({ context, args, runtimeConfig, si
   try {
     const dirs = directories(context);
     claimed = claimInput(context, dirs, inputPath(context, dirs.stage));
-    const { stagedFiles, reads, ...input } = validateRequest(args);
+    const { stagedFiles, stagedScripts, reads, ...input } = validateRequest(args);
     if (stagedFiles.length && !claimed) throw new Error('protected_program_invalid_replay');
-    const staged = claimed && { ...claimed, files: stagedFiles, commands: reads };
+    const staged = claimed && { ...claimed, files: stagedFiles, scripts: stagedScripts, commands: reads };
     const { python, durationMs, memoryKiB, cpuSeconds, maxQueries, maxResultBytes } = context.settings;
     const result = await runProtectedProgramWithQueries({
       program: { ...input, python, sourceRoot: dirs.code, staged, durationMs, memoryKiB, cpuSeconds, signal,
@@ -279,7 +308,9 @@ export async function deliverProtectedProgram({ context, args, runtimeConfig, si
     if (signal?.aborted) return undefined;
     if (result.status !== 0) {
       const stage = result.status === 71 ? 'query' : result.status === 72 ? 'replay' : 'program';
-      return deliver(context, withNotice(failures[stage] + failureDetail(result.stderr, sourceLines)), [], true);
+      const metadata = failureMetadata(result.stderr);
+      const reason = stage === 'query' ? queryFailureMessage(metadata) : failures[stage];
+      return deliver(context, withNotice(reason + failureDetail(metadata, sourceLines)), [], true);
     }
     const stdout = result.stdout.trim();
     const markdown = stdout ? prepareProgramMarkdown(stdout, result.artifacts.map(file => file.name), sourceUrls)

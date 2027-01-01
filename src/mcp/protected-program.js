@@ -25,6 +25,7 @@ const MAX_MEMORY_KIB = 2 * 1024 * 1024;
 const MAX_CPU_SECONDS = 20 * 60;
 const MAX_DURATION_MS = 20 * 60_000;
 const MAX_PROCESSES = 32;
+export const PROGRAM_STAGED_DIR = '.staged';
 
 function fail(code) {
   return new Error('protected_program_' + code);
@@ -41,14 +42,18 @@ export function protectedProgramRelativePath(value) {
 }
 const relativePath = protectedProgramRelativePath;
 
-function validatePaths({ files, entry, args, outputNames }) {
-  if (!Array.isArray(files) || files.length < 1 || files.length > MAX_INPUT_FILES
+function validatePaths({ files, entry, args, outputNames, staged }) {
+  if (!Array.isArray(files) || files.length > MAX_INPUT_FILES
     || new Set(files).size !== files.length || !files.every(relativePath)
-    || !files.includes(entry) || !entry.endsWith('.py')
+    || !relativePath(entry) || !entry.endsWith('.py')
     || !Array.isArray(args) || args.length > 64 || args.some(arg => typeof arg !== 'string' || arg.includes('\0'))
     || Buffer.byteLength(JSON.stringify(args)) > 32 * 1024
     || !Array.isArray(outputNames) || outputNames.length > MAX_OUTPUT_FILES || new Set(outputNames).size !== outputNames.length
     || !outputNames.every(name => relativePath(name) && !name.includes('/'))) throw fail('invalid_input');
+  if (entry.startsWith(`${PROGRAM_STAGED_DIR}/`)) {
+    const name = entry.slice(PROGRAM_STAGED_DIR.length + 1);
+    if (!staged?.scripts?.includes(name) || !staged.files.includes(name)) throw fail('invalid_input');
+  } else if (!files.includes(entry)) throw fail('invalid_input');
 }
 
 function trustedPython(python, deadline, signal) {
@@ -254,7 +259,7 @@ export async function runProtectedProgram({
     || !Number.isSafeInteger(memoryKiB) || memoryKiB < 1 || memoryKiB > MAX_MEMORY_KIB
     || !Number.isSafeInteger(cpuSeconds) || cpuSeconds < 1 || cpuSeconds > MAX_CPU_SECONDS
     || !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > MAX_DURATION_MS) throw fail('invalid_input');
-  validatePaths({ files, entry, args, outputNames });
+  validatePaths({ files, entry, args, outputNames, staged });
   const deadline = Math.min(Date.now() + durationMs, deadlineMs);
   const runtime = trustedPython(python, deadline, signal);
   const root = mkdtempSync(join(realpathSync(scratchRoot), 'protected-program-'));
@@ -267,11 +272,15 @@ export async function runProtectedProgram({
     const programFiles = snapshot(runtime.binary, sourceRoot, paths.input, files, deadline, signal, 'input');
     let replay;
     if (staged) {
-      const directory = join(paths.input, '.staged');
+      const directory = join(paths.input, PROGRAM_STAGED_DIR);
       try {
         mkdirSync(directory, { mode: 0o700 });
         const codeBytes = programFiles.reduce((total, file) => total + file.size, 0);
-        snapshot(runtime.binary, staged.source, directory, staged.files, deadline, signal, 'replay', MAX_TOTAL_BYTES - codeBytes);
+        const stagedFiles = snapshot(runtime.binary, staged.source, directory, staged.files, deadline, signal, 'replay', MAX_TOTAL_BYTES - codeBytes);
+        // Track staged Python code for diagnostics and scheduled revisions. Pre-read data is not code.
+        for (const file of stagedFiles) {
+          if (staged.scripts?.includes(file.name)) programFiles.push({ ...file, name: `${PROGRAM_STAGED_DIR}/${file.name}` });
+        }
       } finally {
         // The claimed directory is already private. Retry a failed removal in the sweep.
         try { staged.retire(); } catch {}

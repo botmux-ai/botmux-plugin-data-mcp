@@ -156,6 +156,46 @@ test('protected MCP replays only this turn, permits nested Python and stages att
   assert.match(delivery(await api.submit(stagedArgs)).markdown, /飞书预读数据不可用/u);
 });
 
+test('a declared temporary entry imports siblings and reports its snapshot location', mac, async t => {
+  const ws = workspace(t);
+  const api = mcp(t, ws);
+  const args = { files: undefined, entry: '.staged/report/main.py', staged_files: ['report/main.py', 'report/helper.py'] };
+  async function submit(source) {
+    const directory = (await api.probe()).programStagingDirectory;
+    const report = join(directory, 'report');
+    mkdirSync(report);
+    writeFileSync(join(report, 'main.py'), source);
+    writeFileSync(join(report, 'helper.py'), 'value = 6 * 7\n');
+    return delivery(await api.submit(args));
+  }
+  assert.equal((await submit('from helper import value\nprint(value)\n')).markdown, '42');
+  const failure = await submit(`from helper import value\nraise RuntimeError(${JSON.stringify(fixtureMarker)})\n`);
+  assert.match(failure.markdown, /位置：\.staged\/report\/main\.py 第 2 行（RuntimeError）/u);
+  assert.ok(!failure.markdown.includes(fixtureMarker));
+});
+
+test('a temporary entry must be explicitly listed as a staged file', mac, async t => {
+  const ws = workspace(t);
+  const api = mcp(t, ws);
+  const directory = (await api.probe()).programStagingDirectory;
+  writeFileSync(join(directory, 'main.py'), `print(${JSON.stringify(fixtureMarker)})\n`);
+  const output = delivery(await api.submit({ files: undefined, entry: '.staged/main.py',
+    lark_reads: [{ ...fixtures[0], file: 'main.py' }] }));
+  assert.match(output.markdown, /^程序运行失败/u);
+  assert.ok(!output.markdown.includes(fixtureMarker));
+});
+
+test('a temporary entry cannot traverse into registered program files', mac, async t => {
+  const ws = workspace(t);
+  const api = mcp(t, ws);
+  const directory = (await api.probe()).programStagingDirectory;
+  writeFileSync(join(directory, 'main.py'), 'pass\n');
+  ws.script(`print(${JSON.stringify(fixtureMarker)})\n`, 'outside.py');
+  const output = delivery(await api.submit({ files: ['outside.py'], entry: '.staged/../outside.py', staged_files: ['main.py'] }));
+  assert.match(output.markdown, /^程序运行失败/u);
+  assert.ok(!output.markdown.includes(fixtureMarker));
+});
+
 test('rejected paths, active output and private exceptions yield fixed topic messages', mac, async t => {
   const ws = workspace(t);
   const api = mcp(t, ws);
@@ -218,6 +258,45 @@ test('the public tool uses the internal query path without updating public submi
   const history = await api.request('tools/call', { name: 'data_mcp_query_plan', arguments: {},
     _meta: { botmuxTrustedCaller: caller } });
   assert.equal(JSON.parse(history.result.content[0].text).last_submitted_query, undefined);
+});
+
+test('query failure cards use fixed permission, truncation and budget reasons', mac, async t => {
+  const ws = workspace(t);
+  const service = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const part of request) chunks.push(part);
+    const { sql, datasource } = JSON.parse(Buffer.concat(chunks));
+    const body = request.url === '/agent/validate-sql'
+      ? (sql.includes('synthetic_denied')
+        ? { status: 'validation_error', issues: [{ code: 'permission_denied', message: fixtureMarker }] }
+        : { status: 'success', query_plan_id: 'qplan_' + '2'.repeat(32), datasource })
+      : { status: 'success', columns: [{ name: 'sample', type: 'UInt64' }], rows: [{ sample: '42' }],
+        truncation_uncertain: sql.includes('synthetic_partial') };
+    response.end(JSON.stringify(body));
+  });
+  service.listen(0, '127.0.0.1');
+  await once(service, 'listening');
+  t.after(() => new Promise(resolve => { service.close(resolve); service.closeAllConnections(); }));
+  const api = mcp(t, ws, { DATA_MCP_SERVICE_SOCKET_PATH: 'disabled',
+    DATA_MCP_SERVICE_BASE_URL: 'http://127.0.0.1:' + service.address().port, DATA_MCP_PROGRAM_MAX_QUERIES: '1' });
+  const statement = suffix => `query("SELECT 6 * 7 AS ${suffix}", "synthetic-data")`;
+  const script = lines => ['from protected_program_query import query', ...lines].join('\n');
+  for (const [lines, reason] of [
+    [[statement('synthetic_denied')], /^查询权限不足/u],
+    [[statement('synthetic_partial')], /^查询结果不完整/u],
+    [[statement('sample'), statement('sample')], /^已达到本次程序的查询次数上限/u],
+  ]) {
+    ws.script(script(lines));
+    const result = delivery(await api.submit());
+    assert.match(result.markdown, reason);
+    assert.ok(!result.markdown.includes(fixtureMarker));
+    assert.ok(!result.markdown.includes('SELECT'));
+  }
+  ws.script(script([statement('synthetic_denied')]), 'child.py');
+  ws.script('import subprocess\nfrom pathlib import Path\nsubprocess.check_output(["python3", str(Path(__file__).with_name("child.py"))])');
+  const nested = delivery(await api.submit({ files: ['main.py', 'child.py'] }));
+  assert.match(nested.markdown, /^查询权限不足/u);
+  assert.ok(!nested.markdown.includes(fixtureMarker));
 });
 
 test('the program can attach an ordinary workbook from the configured Python environment',

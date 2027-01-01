@@ -290,14 +290,56 @@ When the user names a table directly:
    user requests one; it does not replace a complete export. Do not add a
    preview query merely because an export was requested.
 
+## Run a protected report program
+
+When `run_program_for_user` is registered, use it for calculations, multiple
+queries, reports that combine Feishu inputs with queried data, or repeatable
+reports with fixed rules. Keep the existing query and delivery flow for a
+single query whose result the user wants to see directly.
+
+1. Confirm the business rules, query scope, and handling of empty, incomplete,
+   or unexpected results before submission. The outer agent receives only
+   `submitted`, so write those decisions and checks into the Python program.
+2. Call `data_mcp_identity_probe` and use `programStagingDirectory` for this
+   turn. Put temporary Python scripts there. For Feishu input, use the existing
+   authorized read commands and save successful stdout into that directory.
+   Declare each read in `lark_reads` with its exact `argv` after `lark-cli` and
+   its relative output `file`. Declare temporary scripts and other input files
+   in `staged_files` using names relative to the same directory.
+3. Submit an `entry` such as `.staged/report.py`. The `.staged/` prefix is only
+   used in `entry`, never in the path where you write the file or in its
+   `staged_files` declaration. Sibling scripts in the same directory can import
+   each other. For scripts already registered under the application's program
+   directory, use `files` and an application-relative `entry` as usual.
+
+For example, write `report.py` into the current turn directory. Replace
+`configured_source` with the configured data source identifier.
+
+```python
+from protected_program_query import query
+
+result = query("SELECT 2 + 3 AS answer", "configured_source")
+print(result["rows"][0]["answer"])
+```
+
+Call `run_program_for_user` with `{"entry":".staged/report.py","staged_files":["report.py"]}`.
+`query` validates and runs each read under the current caller's trusted
+identity. It rejects incomplete results by default. When you explicitly allow
+truncation, handle and disclose the incomplete data in the program itself.
+Write the reply to stdout and, for attachments, declare `output_files` and
+save them under `BOTMUX_PROGRAM_OUTPUT_DIR`. The host delivers in the original
+topic. The sandbox cannot access the network or run executables other than
+Python. Declared `lark-cli` reads are offline replays. Feishu writes are
+unsupported in this tool.
+
 ## Result artifacts
 
 For a direct Excel export, including unchanged detail rows, always pass
 validated SQL and `query_plan_id` (formatting differences are allowed) to `export_query_to_excel_file` in
 either mode. This rule takes precedence over the availability of
 `deliver_query_result_for_user`: an Excel output alone does not require result
-Agent processing. Use the result Agent when the request needs analysis, charts
-or custom analytical artifacts, including a workbook containing those analyses.
+Agent processing. Use the result Agent for analysis, charts, or custom analytical
+artifacts when the protected program workflow above does not apply.
 
 Set `max_export_rows` only when the user explicitly requests that row bound.
 In single mode, `export_query_to_excel_file` returns
@@ -478,6 +520,8 @@ The plugin MCP server exposes:
 - `validate_sql_for_user`: forwards explicit SQL and trusted identity to the Data MCP service for read-only validation; `execution_mode` is limited to `single|compare`.
 - `run_query_for_user`: returns the bounded result only in explicitly configured
   single-model mode; in dual-model mode it is fail-closed.
+- `run_program_for_user`: optional protected program execution for the enabled
+  dual-model app. Use the workflow in [Run a protected report program](#run-a-protected-report-program).
 - `run_ck_permission_metadata_for_user`: dual receipt-only permission metadata
   only. Validate the same SQL and pass its plan ID. The service accepts only
   allowlisted `system.users` fields, an explicit `system.tables` existence
