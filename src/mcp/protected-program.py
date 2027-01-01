@@ -1,6 +1,5 @@
 """Trusted snapshot helper and entry point for the macOS program sandbox."""
 
-from contextlib import closing
 import hashlib
 import json
 import os
@@ -185,35 +184,16 @@ def retire(group):
     return False
 
 
-def watch_task(task, owner, launch, deadline):
-    # NOTE_EXIT observes termination without consuming the wait status. Unlike
-    # os.waitid, kqueue is exposed by both Homebrew and installer macOS Python.
-    process = select.kevent(task.pid, filter=select.KQ_FILTER_PROC,
-                            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT)
-    control = select.kevent(0, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD)
-    with closing(select.kqueue()) as watcher:
-        try:
-            watcher.control([process, control], 0, 0)
-        except ProcessLookupError:
-            return True, None
-        while os.getppid() == owner:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False, "timeout"
-            events = watcher.control(None, 2, min(0.05, remaining))
-            if any(event.filter == select.KQ_FILTER_PROC for event in events):
-                return True, None
-            if events:
-                return False, "cancelled"
-            try:
-                count, resident = group_usage(task.pid, max(0.001, min(0.5, deadline - time.monotonic())))
-            except (OSError, ValueError, subprocess.SubprocessError):
-                return False, "monitor_failed"
-            if count > launch["maxProcesses"]:
-                return False, "process_limit"
-            if resident > launch["memoryKiB"]:
-                return False, "memory_limit"
-    return False, "cancelled"
+def watch_exit(pid):
+    # os.waitid is missing from macOS Python before 3.13. kqueue also reports an
+    # exit without reaping it, which keeps the PID and its group reserved.
+    queue = select.kqueue()
+    try:
+        queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD,
+                                     select.KQ_NOTE_EXIT)], 0)
+    except ProcessLookupError:
+        return lambda: True
+    return lambda: bool(queue.control(None, 1, 0))
 
 
 def supervise():
@@ -229,7 +209,27 @@ def supervise():
         if os.getppid() == owner and time.monotonic() < deadline:
             task = subprocess.Popen(launch["command"], stdin=subprocess.DEVNULL,
                                     env=os.environ, start_new_session=True, close_fds=True)
-            exited, reason = watch_task(task, owner, launch, deadline)
+            has_exited = watch_exit(task.pid)
+            while True:
+                if has_exited():
+                    exited = True
+                    break
+                if os.getppid() != owner or select.select([0], [], [], 0.05)[0]:
+                    break
+                if time.monotonic() >= deadline:
+                    reason = "timeout"
+                    break
+                try:
+                    count, resident = group_usage(task.pid, max(0.001, min(0.5, deadline - time.monotonic())))
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    reason = "monitor_failed"
+                    break
+                if count > launch["maxProcesses"]:
+                    reason = "process_limit"
+                    break
+                if resident > launch["memoryKiB"]:
+                    reason = "memory_limit"
+                    break
         elif os.getppid() == owner:
             reason = "timeout"
     except (OSError, ValueError):
