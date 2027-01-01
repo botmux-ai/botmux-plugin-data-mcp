@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const HELPER = fileURLToPath(new URL('./protected-program.py', import.meta.url));
-const QUERY_HELPER = fileURLToPath(new URL('./protected_program_query.py', import.meta.url));
+const QUERY_SITE = fileURLToPath(new URL('./protected-program-site', import.meta.url));
 const execFileAsync = promisify(execFile);
 const SANDBOX = '/usr/bin/sandbox-exec';
 const ENV = { PATH: '/usr/bin:/bin', LANG: 'C' };
@@ -129,7 +129,7 @@ function sandboxProfile(runtime, { work, output, input, control }, queries) {
     '(allow file-write-data (literal "/dev/null"))',
     '(allow file-read-metadata (literal "/etc") (literal "/var"))',
     `(allow file-read* (literal ${quote(control)}))`,
-    ...(queries ? [`(allow file-read* (literal ${quote(realpathSync(QUERY_HELPER))}))`] : []),
+    ...(queries ? [`(allow file-read* (subpath ${quote(realpathSync(QUERY_SITE))}))`] : []),
     ...reads.map(path => `(allow file-read* file-map-executable (subpath ${quote(path)}))`),
     ...timezones.map(path => `(allow file-read* (subpath ${quote(path)}))`),
     ...[work, output].map(path => `(allow file-read* file-write-create file-write-data file-write-unlink (subpath ${quote(path)}))`),
@@ -143,6 +143,8 @@ function execute(runtime, root, paths, deadline, signal, memoryKiB, queryChannel
     command: [SANDBOX, '-p', sandboxProfile(runtime, paths, !!queryChannel), runtime.executable, '-IBS', HELPER, 'run', paths.control],
     deadlineMs: deadline, root, memoryKiB, maxProcesses: MAX_PROCESSES, queries: !!queryChannel,
   }), { flag: 'wx', mode: 0o400 });
+  const queryLock = join(paths.work, '.query-lock');
+  if (queryChannel) writeFileSync(queryLock, '', { flag: 'wx', mode: 0o600 });
   const hostTimezone = process.env.TZ;
   const timezone = hostTimezone && hostTimezone.split('/').every(part => /^[A-Za-z0-9_+-][A-Za-z0-9_+.-]*$/u.test(part))
     ? { TZ: hostTimezone } : {};
@@ -150,7 +152,7 @@ function execute(runtime, root, paths, deadline, signal, memoryKiB, queryChannel
     const child = spawn(runtime.binary, ['-IBS', HELPER, 'supervise', launch, String(process.pid)], {
       cwd: paths.work,
       env: { ...ENV, ...timezone, HOME: paths.work, TMPDIR: paths.work, BOTMUX_PROGRAM_OUTPUT_DIR: paths.output,
-        ...(queryChannel ? { BOTMUX_PROGRAM_QUERY_FD: '4' } : {}) },
+        ...(queryChannel ? { BOTMUX_PROGRAM_QUERY_FD: '4', BOTMUX_PROGRAM_QUERY_LOCK: queryLock } : {}) },
       stdio: ['pipe', 'pipe', 'pipe', 'pipe', ...(queryChannel ? ['pipe'] : [])],
       detached: true,
     });

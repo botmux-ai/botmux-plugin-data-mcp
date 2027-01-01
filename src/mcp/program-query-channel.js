@@ -6,7 +6,7 @@ import { runProtectedProgram } from './protected-program.js';
 
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_QUERY_BYTES = 48 * 1024;
-const MAX_QUERIES = 32;
+const MAX_QUERIES = 200;
 const MAX_RESULT_BYTES = 16 * 1024 * 1024;
 const issuesPattern = /^[a-z][a-z0-9_]{0,79}$/u;
 const planPattern = /^qplan_[A-Za-z0-9_-]{32}$/u;
@@ -139,12 +139,24 @@ function serveQueries(stream, controls, authority) {
   const handle = queryHandler(authority, controls);
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let buffered = Buffer.alloc(0);
+  let framed = false;
   let processing = false;
   stream.on('error', () => stream.destroy());
   stream.on('end', () => stream.destroy());
   stream.on('data', async chunk => {
-    if (processing || stream.destroyed || controls.signal.aborted
-      || chunk.length + buffered.length > MAX_FRAME_BYTES) {
+    if (processing || stream.destroyed || controls.signal.aborted) {
+      stream.destroy();
+      return;
+    }
+    // A frame starts with a record separator. If a child died during a write,
+    // the next lock owner can abandon that incomplete record safely.
+    const start = chunk.lastIndexOf(0x1e);
+    if (start !== -1) {
+      framed = true;
+      buffered = Buffer.alloc(0);
+      chunk = chunk.subarray(start + 1);
+    }
+    if (!framed || chunk.length + buffered.length > MAX_FRAME_BYTES) {
       stream.destroy();
       return;
     }
@@ -157,6 +169,9 @@ function serveQueries(stream, controls, authority) {
       return;
     }
     processing = true;
+    framed = false;
+    // A killed child may leave its request running while the next one arrives.
+    stream.pause();
     let request;
     try { request = JSON.parse(decoder.decode(buffered.subarray(0, newline))); }
     catch { stream.destroy(); return; }
@@ -172,6 +187,7 @@ function serveQueries(stream, controls, authority) {
       stream.destroy();
     } finally {
       processing = false;
+      stream.resume();
     }
   });
 }
@@ -179,7 +195,7 @@ function serveQueries(stream, controls, authority) {
 // Host-only entry for the later tool integration. No model-visible tool or
 // history mutation owns this capability. The caller comes from Gateway meta.
 export function runProtectedProgramWithQueries({
-  program, caller, runtimeConfig, maxQueries = 8, maxResultBytes = 8 * 1024 * 1024,
+  program, caller, runtimeConfig, maxQueries = 50, maxResultBytes = 8 * 1024 * 1024,
 }) {
   const authority = queryAuthority({ caller, runtimeConfig, maxQueries, maxResultBytes });
   return runProtectedProgram({

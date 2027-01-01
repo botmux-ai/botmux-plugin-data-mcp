@@ -23,7 +23,7 @@ const sql = 'SELECT 6 * 7 AS sample';
 const secondSql = 'SELECT 3 * 7 AS sample';
 const writeSql = 'UPDATE synthetic_fixture SET sample = 0';
 const privateCanary = 'SYNTHETIC_DATABASE_DIAGNOSTIC';
-const rows = { columns: [{ name: 'sample', type: 'UInt64' }], rows: [[42]], row_count: 1 };
+const rows = { columns: [{ name: 'sample', type: 'UInt64' }], rows: [{ sample: '42' }], row_count: 1 };
 const externalSql = 'SELECT 5 AS existing_public_query';
 
 function environment(t) {
@@ -147,7 +147,7 @@ import os
 from protected_program_query import query, ProgramQueryError
 fd = int(os.environ['BOTMUX_PROGRAM_QUERY_FD'])
 raw = os.fdopen(os.dup(fd), 'rb')
-os.write(fd, json.dumps({'id': 1, 'sql': ${JSON.stringify(sql)}, 'datasource': ${JSON.stringify(datasource)},
+os.write(fd, b'\\x1e' + json.dumps({'id': 1, 'sql': ${JSON.stringify(sql)}, 'datasource': ${JSON.stringify(datasource)},
                          'caller': 'on_synthetic_wrong'}).encode() + b'\\n')
 assert json.loads(raw.readline())['code'] == 'invalid_query_request'
 raw.close()
@@ -157,7 +157,7 @@ except ProgramQueryError as exc:
     assert exc.code == 'query_datasource_invalid'
 else:
     raise AssertionError('disabled datasource accepted')
-assert query(${JSON.stringify(sql)}, ${JSON.stringify(datasource)})['rows'] == [[42]]
+assert query(${JSON.stringify(sql)}, ${JSON.stringify(datasource)})['rows'] == [{'sample': 42}]
 try:
     query(${JSON.stringify(writeSql)}, ${JSON.stringify(datasource)})
 except ProgramQueryError as exc:
@@ -165,7 +165,7 @@ except ProgramQueryError as exc:
     assert exc.issues == ('read_only_required',)
 else:
     raise AssertionError('non-query statement was accepted')
-assert query(${JSON.stringify(secondSql)}, ${JSON.stringify(datasource)})['rows'] == [[42]]
+assert query(${JSON.stringify(secondSql)}, ${JSON.stringify(datasource)})['rows'] == [{'sample': 42}]
 `);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, '');
@@ -238,7 +238,7 @@ test('a scheduled program keeps the host-bound creator and task on both requests
   const task = 'synthetic_schedule';
   const result = await f.run(`
 from protected_program_query import query
-assert query(${JSON.stringify(sql)}, ${JSON.stringify(datasource)})['rows'] == [[42]]
+assert query(${JSON.stringify(sql)}, ${JSON.stringify(datasource)})['rows'] == [{'sample': 42}]
 `, {}, { caller: { ...caller, callerSource: 'schedule_creator', taskId: task, turnId: 'schedule:' + task + ':run' } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(f.seen.length, 2);
@@ -280,4 +280,77 @@ query(${JSON.stringify(sql)}, ${JSON.stringify(datasource)})
 `, { durationMs: 1800 }), { message: 'protected_program_timeout' });
   assert.deepEqual(f.seen.map(({ path }) => path), ['/agent/validate-sql']);
   assert.equal(disconnected, true);
+});
+
+test('child scripts share the channel one request at a time, even after one is killed', macOnly, async t => {
+  const f = await fixture(t, {
+    override(request, response, body) {
+      if (request.url !== '/agent/run-query' || !body.sql.includes('slow')) return false;
+      setTimeout(() => response.end(JSON.stringify({ status: 'success', ...rows })), 1500);
+      return true;
+    },
+  });
+  const result = await f.run(`
+import os
+import subprocess
+import sys
+import time
+from protected_program_query import query
+child = 'from protected_program_query import query; import sys; print(query(sys.argv[1], ${JSON.stringify(datasource)})["rows"])'
+nested = 'import subprocess, sys; sys.exit(subprocess.run([sys.executable, "-c", sys.argv[1], "SELECT 1"]).returncode)'
+start = lambda code, *args: subprocess.Popen([sys.executable, '-c', code, *args], stdout=subprocess.PIPE, text=True)
+query('SELECT 1', ${JSON.stringify(datasource)})
+children = [start(child, 'SELECT %d' % index) for index in range(3)] + [start(nested, child)]
+for process in children:
+    assert process.communicate()[0].strip() == "[{'sample': 42}]"
+    assert process.returncode == 0
+killed = start(child, 'SELECT slow')
+time.sleep(0.8)
+killed.kill()
+killed.wait()
+pid = os.fork()
+if pid == 0:
+    os.write(int(os.environ['BOTMUX_PROGRAM_QUERY_FD']), b'\\x1e{"id":')
+    os._exit(0)
+assert os.waitpid(pid, 0)[1] == 0
+pid = os.fork()
+if pid == 0:
+    query('SELECT 2', ${JSON.stringify(datasource)})
+    os._exit(0)
+assert os.waitpid(pid, 0)[1] == 0
+assert query('SELECT 3', ${JSON.stringify(datasource)})['rows'] == [{'sample': 42}]
+`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(f.seen.some(({ body }) => body.sql === 'SELECT slow'));
+});
+
+test('exact numbers are typed and truncated results raise by default', macOnly, async t => {
+  const columns = [['id', 'Nullable(UInt64)'], ['amount', 'Decimal(18, 2)'], ['rate', 'LowCardinality(Nullable(Float64))'], ['code', 'String']]
+    .map(([name, type]) => ({ name, type }));
+  const values = [{ id: '1234567890123456789', amount: '9.50', rate: '0.25', code: '007' }, { id: null, amount: '10.00', rate: null, code: '8' }];
+  const f = await fixture(t, {
+    override(request, response, body) {
+      if (request.url !== '/agent/run-query') return false;
+      response.end(JSON.stringify({ status: 'success', columns, rows: values, row_count: 2,
+        truncated: body.sql.includes('cut'), truncation_uncertain: body.sql.includes('uncertain') }));
+      return true;
+    },
+  });
+  const result = await f.run(`
+from decimal import Decimal
+from protected_program_query import query, ProgramQueryError
+rows = query('SELECT 1', ${JSON.stringify(datasource)})['rows']
+assert rows[0] == {'id': 1234567890123456789, 'amount': Decimal('9.50'), 'rate': 0.25, 'code': '007'}
+assert rows[1]['id'] is None and rows[1]['rate'] is None
+assert max(row['amount'] for row in rows) == 10
+for sample in ('SELECT cut', 'SELECT uncertain'):
+    try:
+        query(sample, ${JSON.stringify(datasource)})
+    except ProgramQueryError as exc:
+        assert exc.code == 'query_result_truncated'
+    else:
+        raise AssertionError('partial data was returned as complete')
+assert query('SELECT cut', ${JSON.stringify(datasource)}, allow_truncated=True)['truncated'] is True
+`);
+  assert.equal(result.status, 0, result.stderr);
 });

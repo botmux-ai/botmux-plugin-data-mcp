@@ -1,7 +1,6 @@
 """Trusted snapshot helper and entry point for the macOS program sandbox."""
 
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -142,14 +141,12 @@ def run():
     os.environ["PYTHONPATH"] = os.pathsep.join(config["packages"])
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ["PYTHONNOUSERSITE"] = "1"
-    query_fd = os.environ.get("BOTMUX_PROGRAM_QUERY_FD")
-    if query_fd is not None:
-        os.set_inheritable(int(query_fd), False)
-        name = "protected_program_query"
-        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        sys.modules[name] = module
+    if "BOTMUX_PROGRAM_QUERY_FD" in os.environ:
+        site = str(Path(__file__).with_name("protected-program-site"))
+        os.environ["PYTHONPATH"] = os.pathsep.join([site, *config["packages"]])
+        sys.path.insert(0, site)
+        import protected_program_query
+        protected_program_query.share_with_children()
     sys.argv = [str(entry), *config["args"]]
     runpy.run_path(str(entry), run_name="__main__")
 
