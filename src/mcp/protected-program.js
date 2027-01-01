@@ -273,7 +273,8 @@ export async function runProtectedProgram({
         const codeBytes = programFiles.reduce((total, file) => total + file.size, 0);
         snapshot(runtime.binary, staged.source, directory, staged.files, deadline, signal, 'replay', MAX_TOTAL_BYTES - codeBytes);
       } finally {
-        staged.retire();
+        // The claimed directory is already private. Retry a failed removal in the sweep.
+        try { staged.retire(); } catch {}
       }
       replay = { directory, commands: staged.commands };
     }

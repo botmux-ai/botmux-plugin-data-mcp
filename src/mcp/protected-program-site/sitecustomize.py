@@ -31,7 +31,7 @@ def use_sandbox_commands():
 def install_failure_status():
     previous = sys.excepthook
 
-    def report(label, traceback):
+    def report(label, traceback, error):
         # The host shows only these fields, in the protected topic.
         root = os.environ.get('BOTMUX_PROGRAM_ROOT', '')
         place = {}
@@ -40,16 +40,20 @@ def install_failure_status():
             if root and path.startswith(root + os.sep):
                 place = {'file': os.path.relpath(path, root), 'line': traceback.tb_lineno}
             traceback = traceback.tb_next
+        if isinstance(error, SyntaxError) and root and (error.filename or '').startswith(root + os.sep):
+            place = {'file': os.path.relpath(error.filename, root), 'line': error.lineno}
         print('\x1e' + json.dumps({'error': label, **place}), file=sys.stderr, flush=True)
 
     def handle(kind, error, traceback):
         if isinstance(error, protected_program_query.ProgramQueryError):
-            report(error.issues[0] if error.issues else error.code, traceback)
+            report('ProgramQueryError', traceback, error)
             sys.exit(71)
         if isinstance(error, subprocess.CalledProcessError) and error.returncode in (71, 72):
+            if error.returncode == 72 or error.stderr is not None:
+                report('CalledProcessError', traceback, error)
             sys.exit(error.returncode)
         previous(kind, error, traceback)
-        report(kind.__name__, traceback)
+        report(kind.__name__ if kind.__module__ == 'builtins' else 'Exception', traceback, error)
 
     sys.excepthook = handle
 

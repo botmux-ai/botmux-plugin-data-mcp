@@ -17,8 +17,16 @@ const stagePattern = /^data-mcp-input-[a-f0-9]{64}$/u;
 const claimedInputPattern = /^input-[a-f0-9-]{36}$/u;
 // Replay never runs a command, so any read shape is safe. Writes are refused
 // because a replayed success would make the program believe it had written.
-const readCommand = ([, action]) => action === 'GET'
-  || /^\+(?:fetch|read|info|[a-z-]+-(?:get|list|search|info|read))$/u.test(action);
+const readAction = /^(?:get|list|search|info|read|fetch|query|find)$/u;
+const writeAction = /^(?:add|append|create|copy|delete|edit|grant|insert|move|publish|remove|replace|revoke|send|set|update|upload|write)$/u;
+function readCommand([group, action, operation]) {
+  if (group === 'api') return action === 'GET';
+  if (/^\+[a-z]+(?:[-_][a-z]+)*$/u.test(action)) {
+    const words = action.slice(1).split(/[-_]/u);
+    return !words.some(word => writeAction.test(word)) && (readAction.test(words.at(-1)) || readAction.test(words[0]));
+  }
+  return /^[a-z][a-z0-9_.-]*$/u.test(action) && readAction.test(operation);
+}
 const failures = {
   program: '程序运行失败。请检查入口、参数和脚本依赖后重试。',
   query: '查询失败或结果不完整。请检查数据源、查询权限和查询范围。',
@@ -224,12 +232,20 @@ function deliver(context, markdown, artifacts, failed) {
 
 // The program controls its stderr, so accept only this fixed shape. It reaches
 // the protected topic, never the outer model.
-function failureDetail(stderr) {
+const failureTypes = new Set(['ArithmeticError', 'AssertionError', 'AttributeError', 'CalledProcessError',
+  'FileNotFoundError', 'ImportError', 'IndentationError', 'IndexError', 'KeyError', 'MemoryError',
+  'ModuleNotFoundError', 'NameError', 'OSError', 'OverflowError', 'PermissionError', 'ProgramQueryError',
+  'RuntimeError', 'SyntaxError', 'TabError', 'TimeoutError', 'TypeError', 'UnicodeDecodeError',
+  'ValueError', 'ZeroDivisionError', 'Exception']);
+function failureDetail(stderr, sourceLines) {
   try {
-    const { error, file, line } = JSON.parse(stderr.slice(stderr.lastIndexOf('\x1e') + 1).split('\n', 1)[0]);
-    if (!/^[A-Za-z][A-Za-z0-9_]{0,79}$/u.test(error)) return '';
-    return protectedProgramRelativePath(file) && Number.isSafeInteger(line)
-      ? `\n\n位置：${file} 第 ${line} 行（${error}）` : `\n\n原因代码：${error}`;
+    const marker = stderr.lastIndexOf('\x1e');
+    if (marker < 0) return '';
+    const { error, file, line } = JSON.parse(stderr.slice(marker + 1).split('\n', 1)[0]);
+    const label = failureTypes.has(error) ? error : 'Exception';
+    const hasLocation = typeof file === 'string' && /^[\p{L}\p{N}_ .\/-]+\.py$/u.test(file)
+      && Number.isSafeInteger(line) && line > 0 && line <= sourceLines.get(file);
+    return hasLocation ? `\n\n位置：${file} 第 ${line} 行（${label}）` : `\n\n错误类型：${label}`;
   } catch { return ''; }
 }
 
@@ -237,6 +253,7 @@ export async function deliverProtectedProgram({ context, args, runtimeConfig, si
   let claimed;
   let changed = false;
   let sourceUrls = [];
+  const sourceLines = new Map();
   const withNotice = text => changed ? `${text}\n\n${changedNotice}`.trimStart() : text;
   try {
     const dirs = directories(context);
@@ -250,14 +267,19 @@ export async function deliverProtectedProgram({ context, args, runtimeConfig, si
         deadlineMs: Date.now() + RESULT_PREPARATION_BUDGET_MS, scratchRoot: dirs.store, validateArtifacts: true,
         onSnapshot: (files, directory) => {
           changed = noteScheduleChange(context, dirs.store, files);
-          sourceUrls = programSourceUrls(files.map(({ name }) => readFileSync(join(directory, name), 'utf8')));
+          const sources = files.map(({ name }) => {
+            const source = readFileSync(join(directory, name), 'utf8');
+            sourceLines.set(name, source.split(/\r\n?|\n/u).length);
+            return source;
+          });
+          sourceUrls = programSourceUrls(sources);
         },
       }, caller: context.caller, runtimeConfig, maxQueries, maxResultBytes,
     });
     if (signal?.aborted) return undefined;
     if (result.status !== 0) {
       const stage = result.status === 71 ? 'query' : result.status === 72 ? 'replay' : 'program';
-      return deliver(context, withNotice(failures[stage] + failureDetail(result.stderr)), [], true);
+      return deliver(context, withNotice(failures[stage] + failureDetail(result.stderr, sourceLines)), [], true);
     }
     const stdout = result.stdout.trim();
     const markdown = stdout ? prepareProgramMarkdown(stdout, result.artifacts.map(file => file.name), sourceUrls)

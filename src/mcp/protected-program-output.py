@@ -51,8 +51,8 @@ def apply_limits():
 def formula_like(cell):
     text = unicodedata.normalize('NFKC', cell).lstrip().lstrip('\ufeff').lstrip()
     # "-", "+66 81..." and "-3.2%" are ordinary report text, not formulas.
-    return text.startswith(('=', '@')) or (text.startswith(('+', '-'))
-        and not NUMBER.fullmatch(text) and re.search(r'[(|!=]', text) is not None)
+    return text.startswith(('=', '@')) or (text.startswith(('+', '-')) and text not in ('+', '-')
+        and not NUMBER.fullmatch(text) and not re.fullmatch(r'\+\d+(?: +\d+)+', text))
 
 
 def validate_csv(path):

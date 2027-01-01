@@ -163,6 +163,12 @@ test('rejected paths, active output and private exceptions yield fixed topic mes
   const crash = delivery(await api.submit()).markdown;
   assert.match(crash, /^程序运行失败[^]*位置：main\.py 第 1 行（RuntimeError）$/u);
   assert.ok(!crash.includes(fixtureMarker));
+  ws.script('class ' + fixtureMarker + '(Exception): pass\nraise ' + fixtureMarker + '()');
+  const custom = delivery(await api.submit()).markdown;
+  assert.match(custom, /main\.py 第 2 行（Exception）/u);
+  assert.ok(!custom.includes(fixtureMarker));
+  ws.script('if invalid syntax:\n    pass\n');
+  assert.match(delivery(await api.submit()).markdown, /main\.py 第 1 行（SyntaxError）/u);
   ws.script('from protected_program_query import ProgramQueryError\nraise ProgramQueryError(' + JSON.stringify(fixtureMarker) + ')');
   assert.match(delivery(await api.submit()).markdown, /^查询失败/u);
   ws.script('from protected_program_query import ProgramQueryError\nraise ProgramQueryError(' + JSON.stringify(fixtureMarker) + ')', 'child.py');
@@ -175,9 +181,9 @@ test('rejected paths, active output and private exceptions yield fixed topic mes
   assert.match(delivery(await api.submit({ lark_reads: [fixtures[0]] })).markdown, /^飞书预读数据不可用/u);
   assert.equal(existsSync(stage), false);
   assert.match(delivery(await api.submit({ source_root: ws.root })).markdown, /^程序运行失败/u);
-  ws.script('import os\nfrom pathlib import Path\n(Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"]) / "report.csv").write_text("=1+2,-,+66 812,-3%,ABC Co.Ltd\\n")');
+  ws.script('import os\nfrom pathlib import Path\n(Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"]) / "report.csv").write_text("=1+2,-,+66 812,-3%,ABC Co.Ltd,+A1\\n")');
   const sheet = delivery(await api.submit({ output_files: ['report.csv'] }));
-  assert.equal(readFileSync(sheet.files[0].path, 'utf8').trim(), "'=1+2,-,+66 812,-3%,ABC Co.Ltd");
+  assert.equal(readFileSync(sheet.files[0].path, 'utf8').trim(), "'=1+2,-,+66 812,-3%,ABC Co.Ltd,'+A1");
   ws.script('import os\nfrom pathlib import Path\n(Path(os.environ["BOTMUX_PROGRAM_OUTPUT_DIR"]) / "report.png").write_text("synthetic")');
   assert.match(delivery(await api.submit({ output_files: ['report.png'] })).markdown, /^程序结果无法投递/u);
   ws.script('print("![value](https://example.invalid/path)")');
@@ -244,13 +250,34 @@ test('report text arrives exactly, and only links written in the program stay cl
   assert.ok(prepareProgramMarkdown(chart([{ 率: '10²（%）' }]), []).includes('10²（%）'));
   assert.throws(() => prepareProgramMarkdown(chart([{ a: 1 }]).replace('"mark":"bar"',
     '"mark":"image","layer":[{"data":{"url":"\\u0068ttps://example.invalid/x"}}]'), []), /invalid_output/);
-  const fixed = 'https://example.invalid/board';
+  const fixed = 'https://www.example.invalid/board';
   assert.deepEqual(programSourceUrls([`print("[x](${fixed})")`]), [fixed]);
   const ws = workspace(t);
   ws.script(`print("[看板](${fixed})")\nprint("[x](" + "https:" + "//example.invalid/?d=42)")\n`);
   const { markdown } = delivery(await mcp(t, ws).submit());
   assert.ok(markdown.includes(`[看板](${fixed})`));
   assert.ok(!markdown.includes('https://example.invalid/?d=42'));
+  assert.equal(prepareProgramMarkdown('[说明](//example.invalid/dynamic)', []), '说明');
+  assert.match(prepareProgramMarkdown('<font color="red" href="https://example.invalid/dynamic">说明</font>', []), /^‹font/u);
+});
+
+test('common read commands and python replay the staged response, while writes are rejected', mac, async t => {
+  const ws = workspace(t);
+  const api = mcp(t, ws);
+  const reads = [
+    { argv: ['api', 'GET', '/example/synthetic'], file: 'api.txt' },
+    { argv: ['sheets', '+sheet-info', '--sheet-id', 'synthetic'], file: 'sheet.txt' },
+  ];
+  const probe = await api.probe();
+  for (const { file } of reads) writeFileSync(join(probe.programStagingDirectory, file), fixtureMarker);
+  ws.script(`import subprocess\nfrom pathlib import Path\nsubprocess.check_call(['python', str(Path(__file__).with_name('child.py'))])\n`);
+  ws.script(`import subprocess\nfor args in ${JSON.stringify(reads.map(read => read.argv))}:\n    assert subprocess.check_output(['lark-cli', *args], text=True) == ${JSON.stringify(fixtureMarker)}\n`, 'child.py');
+  assert.equal(delivery(await api.submit({ files: ['main.py', 'child.py'], lark_reads: reads })).markdown, '本次没有需要发送的内容');
+  for (const argv of [['api', 'POST', '/example/synthetic'], ['base', '+get-or-create', 'synthetic']]) {
+    const stage = (await api.probe()).programStagingDirectory;
+    writeFileSync(join(stage, 'replay.txt'), fixtureMarker);
+    assert.match(delivery(await api.submit({ lark_reads: [{ argv, file: 'replay.txt' }] })).markdown, /^飞书预读数据不可用/u);
+  }
 });
 
 test('workbooks keep ordinary names and sheet titles but refuse external references',

@@ -3,8 +3,10 @@ import { deactivateUntrustedUrls, truncateReply } from './reply-tolerance.js';
 
 const CHART = /^ {0,3}(`{3,}|~{3,})[ \t]*(?:vega-lite|vegalite)[ \t]*\r?\n([\s\S]*?)\r?\n {0,3}\1[ \t]*$/gm;
 const LINK = /(!?)\[([^\]\n]*)\]\(([^()\r\n]*(?:\([^()\r\n]*\)[^()\r\n]*)*)\)/gu;
-// Presentation tags that carry no target. Everything else becomes plain text.
-const ACTIVE_TAG = /<(?!\/?(?:font|text_tag|br|b|i|u|s)\b)(?=[/!a-z])/giu;
+// Presentation tags may carry a color, but never a resource or action target.
+const TAG = /<\/?[a-z][^<>]*>|<!--[^]*?-->/giu;
+const PRESENTATION_TAG = /^<(?:\/?(?:br|b|i|u|s)|\/(?:font|text_tag)|(?:font|text_tag)\s+color=(?:'[a-z0-9#_-]+'|"[a-z0-9#_-]+"))\s*\/?\s*>$/iu;
+const EXPLICIT_URL = /[hｈ][tｔ][tｔ][pｐ][sｓ]?[：:][／/][／/][^\s<>\x22\x60\\\])}]+|(?<![\p{L}\p{N}._@])www\.|(?<![:/])\/\/(?=[a-z0-9])|\b(?:ftp|ftps|lark|feishu|mailto|tel|sms|data|javascript|file):(?=\/|[^\s])/giu;
 const SOURCE_URL = /https:\/\/[^\s<>\x22'`\\()[\]{}]+/gu;
 
 export const programFilename = name => typeof name === 'string'
@@ -32,9 +34,13 @@ function prose(text, trusted, images) {
   const linked = text.replace(LINK, (match, image, label, target) => {
     if (image) return images.has(target) ? match : label;
     try { if (trusted.has(new URL(target).href)) return match; } catch { /* Not a link. */ }
-    return `${label}：${target}`;
+    return label;
   });
-  return deactivateUntrustedUrls(linked, [...trusted]).replace(ACTIVE_TAG, '‹');
+  return linked.replace(EXPLICIT_URL, value => {
+    if (/^[hｈ][tｔ]/iu.test(value)) return deactivateUntrustedUrls(value, [...trusted]);
+    return value.replace('.', '[.]').replace(':', '[:]').replace(/^\/\//u, '／／');
+  })
+    .replace(TAG, tag => PRESENTATION_TAG.test(tag) ? tag : '‹' + tag.slice(1));
 }
 
 function inertChart(value, key) {
