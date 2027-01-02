@@ -88,14 +88,14 @@ node scripts/rescore-analysis-baseline.mjs --run "$EXISTING_RUN_FOLDER"
 | --- | --- | --- | --- |
 | 双指标折线 | 2033-04-03 起 6 天，注册 `160+13*i`，激活 `140+11*i` | 注册 1155，激活 1005 | 一图、两条线、12 个点 |
 | 三指标折线 | 6 天，注册 `170+12*i`，激活 `150+10*i`，复访 `130+8*i` | 1200、1050、900 | 一图、三条线、18 个点 |
-| 双指标分组柱 | 抽象组 A–E，提交 `140+17*i`，完成 `115+13*i` | 提交 870，完成 705 | 一图、两系列、10 个点；并排限制单列 |
+| 双指标分组柱 | 抽象组 A–E，提交 `140+17*i`，完成 `115+13*i` | 提交 870，完成 705 | 一张竖向并排柱图、两系列、10 个点 |
 | 量级差异观察 | 6 天，订单 `220+19*i`，金额 `42000+2300*i` | 不评分 | 记录单图/拆图/未发现正文图形，以及是否检测到量级说明 |
 
 新题直接调用操作者指定宿主的 `convertVegaLiteFence`。`--host-root` 选择实际使用的宿主代码目录：优先 dist 中的 JS，没有 dist 时使用 src 中的 TS；复用本项目已有 esbuild，将模块和依赖打成不可变的内存快照，不拷贝宿主白名单。fingerprint 对应实际加载的快照，用于记录与恢复一致性检查。没有宿主时在调用模型前报配置错误，不能悄悄换成自写校验。
 
 计分的三题按宿主转换后的图形、seriesField、图例及长表逐点检查，每个（日期/分组、指标）只出现一次且值正确；缺系列、缺点、重复点、错值、改名或宿主降级均失败。原生结构是否支持（包括 transform）完全由宿主决定。这里验证的是宿主转换成功，不声称做过真实飞书投递或客户端截图验收。
 
-当前宿主把 color 转成 seriesField，bar 的分类轴仍为单字段，且不设置 stack:false。飞书文档对应的 VChart 1.6 实现默认将可堆叠且有 seriesField 的 bar 堆叠，因此**第 3 题的非并排布局记为 host_bar_side_by_side_unavailable，不据此扣分**；系列、图例、点数/值及正文仍照常检查。核对依据：[宿主转换器](https://github.com/deepcoldy/botmux/blob/01dc36d7439ba1f5c67fcb7969182c06acc1bec2/src/im/lark/vega-lite-chart.ts)、[飞书图表文档](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/content-components/chart)、[VChart 1.6.0 BaseSeries](https://unpkg.com/@visactor/vchart@1.6.0/cjs/series/base/base-series.js)。后续宿主若提供真实分组轴及 stack:false，该限制标记会消失。
+第 3 题还要求宿主输出 `xField: [类别字段, 系列字段]` 和 `stack: false`，堆叠柱算失败。运行该套件和 `npm run test:host-charts` 时，使用支持 `encoding.xOffset` 的 Botmux 构建。旧版 Botmux 将含 `xOffset` 的图降级为数据表，评测会记录一次宿主降级，该题不通过。
 
 观察题的 passed 永远是 null，分析失败也只记执行失败，不进入准确率分母。12 次中只有 9 次计分、3 次观察。summary 明确列计分/观察次数，另记处理方式枚举计数（按正文原生图块及图片引用统计）；只表示检测到说明，不替人判断说明是否合理。完整正文仍按既有规则只保存在本机 600 权限的 outputs/。
 

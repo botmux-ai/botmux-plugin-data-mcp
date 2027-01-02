@@ -15,9 +15,9 @@ const replayChart = "```vega-lite\n{\"mark\":\"line\",\"data\":{\"values\":[{\"g
 const capture = join(root, 'prompt.txt');
 const spec = padding => ({ data: { values: Array.from({ length: 256 }, (_, i) => ({ label: 'Synthetic-' + i + padding, value: i * 11 + 7 })) },
   mark: 'line', encoding: { x: { field: 'label' }, y: { field: 'value' } } });
-const cleanStyled=spec('');const styled=structuredClone(cleanStyled);styled.width=500;styled.data.name='synthetic';styled.encoding.x.axis={grid:false};styled.encoding.xOffset={field:'metric'};
+const cleanStyled=spec('');const styled=structuredClone(cleanStyled);styled.width=500;styled.data.name='synthetic';styled.encoding.x.axis={grid:false};
 const chartCases = [
-  {name:'styles',spec:{path:null,skipped:[],warnings:[],spec:styled},expectedSpec:cleanStyled,styleAudit:{width:1,'data.name':1,'encoding.axis':1,'encoding.xOffset':1,'result.spec':1}},
+  {name:'styles',spec:{path:null,skipped:[],warnings:[],spec:styled},expectedSpec:cleanStyled,styleAudit:{width:1,'data.name':1,'encoding.axis':1,'result.spec':1}},
   { name: 'compact', spec: spec('') },
   { name: 'oversize', spec: spec('z'.repeat(100)), reason: '数据点过多' },
   { name: 'unmatched-number', spec: spec(''), unmatched: true },

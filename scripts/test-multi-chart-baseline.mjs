@@ -26,7 +26,8 @@ assert.equal(cases[0].expected[1].value,6*140+11*15);
 assert.deepEqual(cases[1].expected.map(k=>k.value),[6*170+12*15,6*150+10*15,6*130+8*15]);
 assert.deepEqual(cases[2].expected.map(k=>k.value),[5*140+17*10,5*115+13*10]);
 const spec=test=>({mark:test.chartSeries.mark,data:{values:test.chartSeries.points.map(point=>({dimension:point.dimension,metric:point.metric,value:point.value}))},
- encoding:{x:{field:'dimension',type:test.chartSeries.dimension==='日期'?'temporal':'nominal'},y:{field:'value',type:'quantitative'},color:{field:'metric',type:'nominal'}}});
+ encoding:{x:{field:'dimension',type:test.chartSeries.dimension==='日期'?'temporal':'nominal'},y:{field:'value',type:'quantitative'},color:{field:'metric',type:'nominal'},
+  ...(test.chartSeries.layout==='grouped'?{xOffset:{field:'metric'}}:{})}});
 const fence=value=>'```vega-lite\n'+JSON.stringify(value)+'\n```';
 const narrative=test=>test.expected.map(k=>k.id+'：'+k.value+'。').join('\n');
 const answer=(test,chart=spec(test))=>narrative(test)+'\n'+fence(chart);
@@ -42,7 +43,7 @@ for(const test of cases.filter(test=>!test.observation)){
  change(c=>{c.data.values[0].dimension='different-synthetic-category';});
  change(c=>{c.data.values[0].metric='renamed-metric';});
  change(c=>{c.data.values=c.data.values.filter(row=>row.metric!==test.chartSeries.metrics[0]);});
- change(c=>{delete c.encoding.color;});
+ if(test.chartSeries.layout!=='grouped')change(c=>{delete c.encoding.color;});
  change(c=>{c.transform=[{fold:['M1','M2'],as:['metric','value']}];});
  change(c=>{c.mark=test.chartSeries.mark==='line'?'bar':'line';});
  assert(!grade(test,{markdown:narrative(test)},[],host).passed);
@@ -51,7 +52,13 @@ for(const test of cases.filter(test=>!test.observation)){
 }
 assert(grade(cases[0],{markdown:'注册总计1155，激活合计1005。\n'+fence(spec(cases[0]))},[],host).passed);
 const bar=grade(cases[2],{markdown:answer(cases[2])},[],host);
-assert(bar.passed);assert(bar.charts.layoutLimitations.includes('host_bar_side_by_side_unavailable'));
+assert(bar.passed);assert(bar.charts.layoutMatches);
+const stacked=spec(cases[2]);delete stacked.encoding.xOffset;
+const stackedBar=grade(cases[2],{markdown:answer(cases[2],stacked)},[],host);
+assert.equal(stackedBar.charts.nativeAccepted,1);assert(stackedBar.charts.dataPointsMatch);
+assert.equal(stackedBar.charts.layoutMatches,false);assert.equal(stackedBar.passed,false);
+const inferredSeries=spec(cases[2]);delete inferredSeries.encoding.color;
+assert(grade(cases[2],{markdown:answer(cases[2],inferredSeries)},[],host).passed);
 // A wide table + fold is judged by the actual host converter, not copied policy.
 const wide=spec(cases[0]);wide.data.values=cases[0].result.rows;wide.transform=[{fold:['注册数','激活数']}];
 assert.equal(host.convert(JSON.stringify(wide)).ok,false);
@@ -119,5 +126,5 @@ try{
  assert.equal(newHostResume.status,1);assert(newHostResume.stderr.includes('checkpoint_mismatch'));assert.equal(readFileSync(join(folder,'checkpoint.json'),'utf8'),saved);
  const changed=spawnSync(process.execPath,[...cliArgs.filter(value=>value!=='--suite'&&value!=='multi-chart'),'--resume',folder],{encoding:'utf8',timeout:10000});
  assert.equal(changed.status,1);assert(changed.stderr.includes('checkpoint_mismatch'));assert.equal(readFileSync(join(folder,'checkpoint.json'),'utf8'),saved);
- console.log('multi-chart baseline: original twenty unchanged; four-only 12-run suite; real host JS/TS conversion; exact series/legend/points; known stacked bar limitation; observation excluded; local storage/rescore/resume passed');
+ console.log('multi-chart baseline: original twenty unchanged; four-only 12-run suite; real host JS/TS conversion; exact series/legend/points and grouped bar layout; observation excluded; local storage/rescore/resume passed');
 }finally{rmSync(root,{recursive:true,force:true});}
