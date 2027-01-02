@@ -339,10 +339,12 @@ Call `run_program_for_user` with `{"entry":".staged/report.py","staged_files":["
 identity. It rejects incomplete results by default. When you explicitly allow
 truncation, handle and disclose the incomplete data in the program itself.
 Import `dm_analysis as dm` directly when useful. For a chart in the reply, use
-`dm.chart(rows, x, y, format='vega-lite')` and pass its result to
-`dm.render_reply(chart_spec=chart)` to print the chart. Native bar charts in
-the reply do not support side-by-side bars. Keep the existing dimension and
-series names.
+`dm.chart(rows, x, y, kind='bar', format='vega-lite')` and pass its result to
+`dm.render_reply(chart_spec=chart)`. That call already prints the chart, so do
+not print its return value again. Put metrics requested in one bar chart into
+one `dm.chart` call. The reply stacks them instead of placing them side by
+side, so say that and list the values in a table. Do not split the chart or
+join metric names to dimension names.
 Write the reply to stdout and, for attachments, declare `output_files` and
 save them under `BOTMUX_PROGRAM_OUTPUT_DIR`. The host delivers in the original
 topic. When a successful run omits a declared file, the host keeps the reply
