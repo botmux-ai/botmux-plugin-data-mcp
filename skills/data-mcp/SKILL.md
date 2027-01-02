@@ -342,9 +342,9 @@ Import `dm_analysis as dm` directly when useful. For a chart in the reply, use
 `dm.chart(rows, x, y, kind='bar', format='vega-lite')` and pass its result to
 `dm.render_reply(chart_spec=chart)`. That call already prints the chart, so do
 not print its return value again. Put metrics requested in one bar chart into
-one `dm.chart` call. The reply stacks them instead of placing them side by
-side, so say that and list the values in a table. Do not split the chart or
-join metric names to dimension names.
+one `dm.chart` call. Vertical bars with two or more metrics are side by side
+by default. Use the dimension for the category labels and the metric names
+for the legend.
 Write the reply to stdout and, for attachments, declare `output_files` and
 save them under `BOTMUX_PROGRAM_OUTPUT_DIR`. The host delivers in the original
 topic. When a successful run omits a declared file, the host keeps the reply

@@ -291,6 +291,12 @@ class Toolkit(unittest.TestCase):
             self.assertEqual([p['metric'] for p in spec['data']['values']],['a','b']*3)
             self.assertEqual([p['value'] for p in spec['data']['values']],[2.15,5,0,0,3.25,7])
             self.assertEqual(set(spec['encoding']['color']),{'field','type','title'})
+            if mark == 'bar':
+                self.assertEqual(spec['encoding']['xOffset'], {'field': 'metric'})
+            else:
+                self.assertNotIn('xOffset', spec['encoding'])
+            single = dm.chart(rows, 'date', 'a', kind=mark, format='vega-lite')['spec']
+            self.assertNotIn('xOffset', single['encoding'])
             with tempfile.TemporaryDirectory() as directory:
                 file=Path(directory)/'synthetic.xlsx'; output=StringIO()
                 with redirect_stdout(output): text=dm.render_reply(rows=rows,excel_path=file,chart_spec=spec)

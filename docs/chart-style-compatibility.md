@@ -3,8 +3,10 @@
 结果送出前，插件对完整的 vega-lite / vegalite 代码块做显示层清理，之后沿用宿主的格式校验与降级：
 
 - 删除顶层 width、height，data.name。
-- 删除 encoding 各通道的 scale、axis、legend、sort，以及 encoding.xOffset、encoding.tooltip。提示字段对应的 data.values 保持原样。去掉 xOffset 后柱图会按宿主当前能力堆叠显示，不能保证并排。
+- 删除 encoding 各通道的 scale、axis、legend、sort，以及 encoding.tooltip。提示字段对应的 data.values 保持原样。
 - 删除 mark 对象中明确属于样式的 color、fill、stroke、opacity、fillOpacity、strokeOpacity、strokeWidth、strokeDash、size、cornerRadius、cornerRadiusEnd、cursor。
+
+`encoding.xOffset` 表示分组布局，清理时保留，交由宿主校验。`dm.chart(kind='bar', format='vega-lite')` 在两个及以上指标时生成 `xOffset: {"field":"metric"}`。宿主含竖向并排柱支持时会原生渲染。旧版宿主会把含 `xOffset` 的图降级为数据表，部署插件前须先更新宿主并验收飞书渲染。
 
 另兼容只有 spec/path/skipped/warnings 外壳的图表返回对象，取出 spec 后复用同一清理；审计以 result.spec 记一次。含 facet、layer、transform 或其他结构的对象不当作外壳拆解。
 

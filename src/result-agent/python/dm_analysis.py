@@ -816,6 +816,8 @@ def chart(rows, x, y, path=None, kind='line', title=None, xlabel=None, ylabel=No
                           'mark': kind, 'encoding': {'x': {'field': 'dimension', 'type': 'ordinal', 'title': xlabel or x},
                           'y': {'field': 'value', 'type': 'quantitative', 'title': ylabel or ''},
                           'color': {'field': 'metric', 'type': 'nominal', 'title': ''}}}
+        if kind == 'bar' and len(columns) >= 2:
+            result['spec']['encoding']['xOffset'] = {'field': 'metric'}
         if title: result['spec']['title'] = str(title)
         result['spec_json'] = _json(result['spec'])
         result['spec'] = json.loads(result['spec_json'], parse_float=_chart_number)

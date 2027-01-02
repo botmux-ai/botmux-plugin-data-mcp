@@ -24,7 +24,8 @@ export function inspectMultiCharts(test,markdown,validator){
   return {...common,observation:{handling:total>1?'split_charts':total===1?'single_chart':'no_inline_chart',
    nativeChartCount:converted.length,inlineImageCount:images,scaleExplanationDetected:/(?:量级|数量级|尺度|量纲|单位|差距|悬殊)/.test(plain),chartCount:total,nativeAccepted:native.length}};
  }
- let seriesMatch=false,dataPointsMatch=false,legendNamesMatch=false,markMatch=false,layoutLimitations=[];
+ const grouped=test.chartSeries.layout==='grouped';
+ let seriesMatch=false,dataPointsMatch=false,legendNamesMatch=false,markMatch=false,layoutMatches=!grouped;
  if(native.length===1&&converted.length===1){
   const chart=native[0],series=chart.seriesField;
   const categoryAxis=chart.direction==='horizontal'?chart.yField:chart.xField,value=chart.direction==='horizontal'?chart.xField:chart.yField;
@@ -39,11 +40,9 @@ export function inspectMultiCharts(test,markdown,validator){
    const at=remaining.findIndex(point=>point.dimension===expected.dimension&&point.metric===expected.metric&&typeof point.value==='number'&&point.value===expected.value);
    if(at<0){dataPointsMatch=false;break;}remaining.splice(at,1);
   }
-  // The present host maps color to seriesField but supplies no grouped category
-  // axis/stack:false. VChart 1.6 defaults this bar to stacking. Record the host
-  // limitation, never mark otherwise-correct series/points wrong for the layout.
-  if(chart.type==='bar'&&!(chart.stack===false&&Array.isArray(categoryAxis)&&categoryAxis.includes(series)))layoutLimitations=['host_bar_side_by_side_unavailable'];
+  if(grouped)layoutMatches=chart.type==='bar'&&chart.direction!=='horizontal'&&chart.stack===false
+   &&Array.isArray(categoryAxis)&&categoryAxis.length===2&&categoryAxis[0]===category&&categoryAxis[1]===series;
  }
- return {...common,markMatch,seriesMatch,dataPointsMatch,legendNamesMatch,layoutLimitations,
-  matched:common.supported&&common.countMatches&&markMatch&&seriesMatch&&dataPointsMatch&&legendNamesMatch};
+ return {...common,markMatch,seriesMatch,dataPointsMatch,legendNamesMatch,layoutMatches,
+  matched:common.supported&&common.countMatches&&markMatch&&seriesMatch&&dataPointsMatch&&legendNamesMatch&&layoutMatches};
 }

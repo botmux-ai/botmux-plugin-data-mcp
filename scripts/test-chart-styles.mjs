@@ -12,14 +12,17 @@ const host=process.env.DATA_MCP_BENCHMARK_HOST_ROOT
  : undefined;
 // Abstract metric names, fixed independent progressions; no real rows.
 const values=Array.from({length:6},(_,i)=>({day:'D'+(i>>1),metric:i%2?'B':'A',n:7+13*i,name:'retain data.name',width:17,xOffset:'retain data xOffset'}));
-const clean={data:{values},mark:{type:'line'},encoding:{x:{field:'day',type:'ordinal'},y:{field:'n',type:'quantitative'},color:{field:'metric',type:'nominal'}}};
+const clean={data:{values},mark:{type:'bar'},encoding:{x:{field:'day',type:'ordinal'},y:{field:'n',type:'quantitative'},color:{field:'metric',type:'nominal'},xOffset:{field:'metric'}}};
 const styled=structuredClone(clean);styled.width=450;styled.height=300;styled.data.name='synthetic';Object.assign(styled.mark,{color:'red',strokeWidth:4,opacity:0.8});
-for(const channel of Object.values(styled.encoding))Object.assign(channel,{axis:{grid:false},scale:{zero:false},legend:{orient:'top'},sort:null});
-styled.encoding.xOffset={field:'metric'};
+for(const channel of [styled.encoding.x,styled.encoding.y,styled.encoding.color])Object.assign(channel,{axis:{grid:false},scale:{zero:false},legend:{orient:'top'},sort:null});
 const original=JSON.stringify(styled),normalized=stripChartStyles(original);
-if(host){assert.equal(host.convert(original).ok,false);assert.equal(host.convert(normalized.text).ok,true);}
+if(host){
+ assert.equal(host.convert(original).ok,false);
+ const grouped=host.convert(normalized.text);
+ assert(grouped.ok);assert.deepEqual(grouped.element.chart_spec.xField,['day','metric']);assert.equal(grouped.element.chart_spec.stack,false);
+}
 assert.deepEqual(JSON.parse(normalized.text),clean);
-assert.deepEqual(normalized.removed,{width:1,height:1,'data.name':1,'mark.color':1,'mark.strokeWidth':1,'mark.opacity':1,'encoding.axis':3,'encoding.scale':3,'encoding.legend':3,'encoding.sort':3,'encoding.xOffset':1});
+assert.deepEqual(normalized.removed,{width:1,height:1,'data.name':1,'mark.color':1,'mark.strokeWidth':1,'mark.opacity':1,'encoding.axis':3,'encoding.scale':3,'encoding.legend':3,'encoding.sort':3});
 // A tooltip channel alone previously downgraded an otherwise valid chart.
 const tooltipChart=structuredClone(clean);
 tooltipChart.data.values[0].tooltip='synthetic datum';
@@ -37,14 +40,14 @@ assert.equal(prepareCardText(final).text,final);
 const wrapper={path:null,skipped:[],warnings:[],spec:styled};
 const unwrapped=stripChartStyles(JSON.stringify(wrapper));
 assert.deepEqual(JSON.parse(unwrapped.text),clean);if(host)assert(host.convert(unwrapped.text).ok);
-assert.equal(unwrapped.removed['result.spec'],1);assert.equal(unwrapped.removed['encoding.xOffset'],1);
+assert.equal(unwrapped.removed['result.spec'],1);
 const wrapperAudit={};const wrappedMessage=prepareMessageCharts(fence(JSON.stringify(wrapper)),wrapperAudit);
 assert.deepEqual(wrapperAudit.chartStyleRemovals,unwrapped.removed);
 assert.equal(prepareMessageCharts(wrappedMessage,wrapperAudit),wrappedMessage);assert.equal(wrapperAudit.chartStyleRemovals['result.spec'],1);
 const nestedWrapper={spec:wrapper,path:null,skipped:[],warnings:[]};
 const nestedAudit={};const nestedText=prepareMessageCharts(fence(JSON.stringify(nestedWrapper)),nestedAudit);
 assert.deepEqual(JSON.parse(nestedText.match(/```vega-lite\n([\s\S]*?)\n```/)[1]),clean);
-assert.equal(nestedAudit.chartStyleRemovals['result.spec'],2);assert.equal(nestedAudit.chartStyleRemovals['encoding.xOffset'],1);
+assert.equal(nestedAudit.chartStyleRemovals['result.spec'],2);
 const nestedBefore=structuredClone(nestedAudit);for(let i=0;i<5;i++)assert.equal(prepareMessageCharts(nestedText,nestedAudit),nestedText);assert.deepEqual(nestedAudit,nestedBefore);
 const nestedSemantic={facet:{field:'metric'},spec:styled};
 assert(Object.hasOwn(JSON.parse(stripChartStyles(JSON.stringify(nestedSemantic)).text),'facet'),'real Vega facet is not a return-value wrapper');

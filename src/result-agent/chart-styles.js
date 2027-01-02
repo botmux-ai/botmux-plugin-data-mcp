@@ -1,7 +1,7 @@
 // Presentation-only deletions. Keep numeric/string tokens and field mappings
 // byte-for-byte; never deserialize and stringify the data values.
 const MARK_STYLES = new Set(['color','fill','stroke','opacity','fillOpacity','strokeOpacity','strokeWidth','strokeDash','size','cornerRadius','cornerRadiusEnd','cursor']);
-const FIELDS = ['width','height','data.name','encoding.scale','encoding.axis','encoding.legend','encoding.sort','encoding.xOffset','encoding.tooltip','result.spec',...Array.from(MARK_STYLES,key=>'mark.'+key)];
+const FIELDS = ['width','height','data.name','encoding.scale','encoding.axis','encoding.legend','encoding.sort','encoding.tooltip','result.spec',...Array.from(MARK_STYLES,key=>'mark.'+key)];
 export function safeChartStyleAudit(value){
  const counts=value?.chartStyleRemovals;
  const safe=Object.fromEntries(FIELDS.flatMap(key=>Number.isSafeInteger(counts?.[key])&&counts[key]>0?[[key,Math.min(counts[key],10000)]]:[]));
@@ -10,7 +10,7 @@ export function safeChartStyleAudit(value){
 function style(path,key){
  if(path.length===0&&['width','height'].includes(key))return key;
  if(path.length===1&&path[0]==='data'&&key==='name')return 'data.name';
- if(path.length===1&&path[0]==='encoding'&&['xOffset','tooltip'].includes(key))return 'encoding.'+key;
+ if(path.length===1&&path[0]==='encoding'&&key==='tooltip')return 'encoding.tooltip';
  if(path.length===2&&path[0]==='encoding'&&['scale','axis','legend','sort'].includes(key))return 'encoding.'+key;
  if(path.length===1&&path[0]==='mark'&&MARK_STYLES.has(key))return 'mark.'+key;
 }
