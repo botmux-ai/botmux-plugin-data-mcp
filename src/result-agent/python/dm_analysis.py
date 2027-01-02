@@ -798,8 +798,10 @@ def chart(rows, x, y, path=None, kind='line', title=None, xlabel=None, ylabel=No
     try:
         rows, columns = _rows(rows), _columns(y)
         xs = [row[x] for row in rows]
-        ys = [[float(_number(row[c])) for row in rows] for c in columns]
-        if not columns or any(not math.isfinite(v) for series in ys for v in series):
+        # None is a gap: a period may have no value for one metric.
+        ys = [[None if row[c] is None else float(_number(row[c])) for row in rows] for c in columns]
+        known = [v for series in ys for v in series if v is not None]
+        if not known or any(not math.isfinite(v) for v in known):
             raise ValueError('non_numeric')
     except (KeyError, TypeError, ValueError, InvalidOperation):
         _skip(result, 'chart', 'unsupported_input')
@@ -807,8 +809,10 @@ def chart(rows, x, y, path=None, kind='line', title=None, xlabel=None, ylabel=No
     if format == 'vega-lite':
         # Native data remains long-form; generated dimension/metric/value names
         # avoid collisions with arbitrary input column names.
-        result['spec'] = {'data': {'values': [{'dimension': str(row[x]), 'metric': name, 'value': _number(row[name])}
-                                             for row in rows for name in columns]},
+        # A line needs the null record to break the path at a missing period.
+        result['spec'] = {'data': {'values': [{'dimension': str(row[x]), 'metric': name,
+                                             'value': None if row[name] is None else _number(row[name])}
+                                             for row in rows for name in columns if kind == 'line' or row[name] is not None]},
                           'mark': kind, 'encoding': {'x': {'field': 'dimension', 'type': 'ordinal', 'title': xlabel or x},
                           'y': {'field': 'value', 'type': 'quantitative', 'title': ylabel or ''},
                           'color': {'field': 'metric', 'type': 'nominal', 'title': ''}}}
@@ -829,6 +833,7 @@ def chart(rows, x, y, path=None, kind='line', title=None, xlabel=None, ylabel=No
         FigureCanvasAgg(figure)
         axes = figure.subplots()
         for name, values in zip(columns, ys):
+            values = [math.nan if v is None else v for v in values]
             if kind == 'line':
                 axes.plot(xs, values, label=name)
             else:
@@ -863,7 +868,8 @@ def render_reply(title='', scope='', rows=(), columns=None, method=(), evidence=
         rendered = '\n\n'.join(part for part in [('# ' + str(title)) if title else '', str(scope), '\n'.join(table),
             str(conclusions), ('我是怎么算的\n' + '\n'.join('- ' + str(v) for v in methods)) if methods else ''] if part)
         if chart_spec is not None:
-            rendered += '\n\n```vega-lite\n' + _chart_json(chart_spec) + '\n```'
+            failed = isinstance(chart_spec, dict) and chart_spec.get('skipped') and not isinstance(chart_spec.get('spec'), dict)
+            rendered += '\n\n图表未能生成，请以文字和表格为准。' if failed else '\n\n```vega-lite\n' + _chart_json(chart_spec) + '\n```'
         if excel_path is not None:
             # openpyxl initializes MIME types at import. Task-local Excel output
             # needs only built-ins, not host web-server configuration files.

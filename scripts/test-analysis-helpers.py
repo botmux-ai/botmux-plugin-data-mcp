@@ -148,6 +148,21 @@ class Helpers(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), '2')
 
+    def test_chart_leaves_gaps_for_missing_values_and_failures_are_not_rendered(self):
+        rows = [{'week': 'w1', 'work': 5, 'rest': 3}, {'week': 'w2', 'work': 4, 'rest': None}]
+        figure = dm.chart(rows, 'week', ['work', 'rest'], kind='bar', format='vega-lite')
+        self.assertEqual([(v['dimension'], v['metric'], v['value']) for v in figure['spec']['data']['values']],
+                         [('w1', 'work', 5), ('w1', 'rest', 3), ('w2', 'work', 4)])
+        line = dm.chart([{'week': 'w1', 'work': 5}, {'week': 'w2', 'work': None}, {'week': 'w3', 'work': 4}],
+                        'week', ['work'], kind='line', format='vega-lite')
+        self.assertEqual([v['value'] for v in line['spec']['data']['values']], [5, None, 4])
+        malformed = dm.chart([{'week': 'w1', 'work': 5}, {'week': 'w2', 'work': 'unknown'}],
+                             'week', ['work'], format='vega-lite')
+        self.assertEqual(malformed['skipped'][0]['code'], 'unsupported_input')
+        failed = dm.chart([{'week': 'w1', 'work': None}], 'week', ['work'], format='vega-lite')
+        self.assertEqual(failed['skipped'][0]['code'], 'unsupported_input')
+        self.assertEqual(dm.render_reply(title='T', chart_spec=failed), '# T\n\n图表未能生成，请以文字和表格为准。')
+
     def test_unsupported_chart_and_telemetry_failure_never_gate_calculation(self):
         self.assertEqual(dm.chart([], 'x', ['y'], '/not-used', kind='scatter')['skipped'][0]['code'], 'unsupported_chart')
         self.assertEqual(dm.chart(None, 'x', ['y'], '/not-used')['skipped'][0]['code'], 'unsupported_input')

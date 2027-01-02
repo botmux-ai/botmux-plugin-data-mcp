@@ -327,8 +327,16 @@ test('report text arrives exactly, and only links written in the program stay cl
   assert.equal(prepareProgramMarkdown('<at id=all></at><script>', []), '‹at id=all>‹/at>‹script>');
   const chart = values => '```vega-lite\n' + JSON.stringify({ mark: 'bar', data: { values } }) + '\n```';
   assert.ok(prepareProgramMarkdown(chart([{ 率: '10²（%）' }]), []).includes('10²（%）'));
-  assert.throws(() => prepareProgramMarkdown(chart([{ a: 1 }]).replace('"mark":"bar"',
-    '"mark":"image","layer":[{"data":{"url":"\\u0068ttps://example.invalid/x"}}]'), []), /invalid_output/);
+  for (const bad of [chart([{ a: 1 }]).replace('"mark":"bar"',
+    '"mark":"image","layer":[{"data":{"url":"\\u0068ttps://example.invalid/x"}}]'), '```vega-lite\n{"skipped":[]}\n```', '```vega-lite\n{\n```']) {
+    assert.equal(prepareProgramMarkdown(`前文 42\n\n${bad}\n\n后文`, []), '前文 42\n\n图表未能生成，请以文字和表格为准。\n\n后文');
+  }
+  assert.equal(prepareProgramMarkdown('前文 42\n\n```vega-lite\n{', []), '前文 42\n\n图表未能生成，请以文字和表格为准。');
+  const valid = chart([{ a: 7 }]);
+  const mixed = prepareProgramMarkdown(`前文\n\n~~~VEGA-LITE overview\n{}\n~~~~\n\n${valid}\n\n后文`, []);
+  assert.equal(mixed, `前文\n\n图表未能生成，请以文字和表格为准。\n\n${valid}\n\n后文`);
+  const example = '````text\n```vega-lite\n{\n```\n````';
+  assert.equal(prepareProgramMarkdown(example, []), example);
   const fixed = 'https://www.example.invalid/board';
   assert.deepEqual(programSourceUrls([`print("[x](${fixed})")`]), [fixed]);
   const ws = workspace(t);
