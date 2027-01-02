@@ -809,8 +809,10 @@ def chart(rows, x, y, path=None, kind='line', title=None, xlabel=None, ylabel=No
     if format == 'vega-lite':
         # Native data remains long-form; generated dimension/metric/value names
         # avoid collisions with arbitrary input column names.
-        result['spec'] = {'data': {'values': [{'dimension': str(row[x]), 'metric': name, 'value': _number(row[name])}
-                                             for row in rows for name in columns if row[name] is not None]},
+        # A line needs the null record to break the path at a missing period.
+        result['spec'] = {'data': {'values': [{'dimension': str(row[x]), 'metric': name,
+                                             'value': None if row[name] is None else _number(row[name])}
+                                             for row in rows for name in columns if kind == 'line' or row[name] is not None]},
                           'mark': kind, 'encoding': {'x': {'field': 'dimension', 'type': 'ordinal', 'title': xlabel or x},
                           'y': {'field': 'value', 'type': 'quantitative', 'title': ylabel or ''},
                           'color': {'field': 'metric', 'type': 'nominal', 'title': ''}}}

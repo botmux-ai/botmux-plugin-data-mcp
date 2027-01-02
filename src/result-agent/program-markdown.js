@@ -1,7 +1,7 @@
 import { prepareMessageCharts } from './message-charts.js';
 import { deactivateUntrustedUrls, truncateReply } from './reply-tolerance.js';
 
-const CHART = /^ {0,3}(`{3,}|~{3,})[ \t]*(?:vega-lite|vegalite)[ \t]*\r?\n([\s\S]*?)\r?\n {0,3}\1[ \t]*$/gm;
+const FENCE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/gm;
 const LINK = /(!?)\[([^\]\n]*)\]\(([^()\r\n]*(?:\([^()\r\n]*\)[^()\r\n]*)*)\)/gu;
 // Presentation tags may carry a color, but never a resource or action target.
 const TAG = /<\/?[a-z][^<>]*>|<!--[^]*?-->/giu;
@@ -30,9 +30,6 @@ export function programSourceUrls(sources) {
 // Only active content changes. Digits, punctuation and names must arrive
 // exactly as computed: Unicode normalization would turn 10² into 102.
 function prose(text, trusted, images) {
-  if (/^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:vega-lite|vegalite)[ \t]*\r?$/m.test(text)) {
-    throw new Error('protected_program_invalid_output');
-  }
   const linked = text.replace(LINK, (match, image, label, target) => {
     if (image) return images.has(target) ? match : label;
     try { if (trusted.has(new URL(target).href)) return match; } catch { /* Not a link. */ }
@@ -52,10 +49,11 @@ function inertChart(value, key) {
 }
 
 function safeChart(source) {
-  let spec;
-  try { spec = JSON.parse(source); } catch { return false; }
-  return !!spec && typeof spec === 'object' && !Array.isArray(spec) && Array.isArray(spec.data?.values)
-    && Object.keys(spec.data).every(key => key === 'values') && inertChart(spec);
+  try {
+    const spec = JSON.parse(source);
+    return !!spec && typeof spec === 'object' && !Array.isArray(spec) && Array.isArray(spec.data?.values)
+      && Object.keys(spec.data).every(key => key === 'values') && inertChart(spec);
+  } catch { return false; }
 }
 
 export function prepareProgramMarkdown(text, filenames, trustedUrls = []) {
@@ -63,13 +61,29 @@ export function prepareProgramMarkdown(text, filenames, trustedUrls = []) {
   const images = new Set(filenames.filter(name => name.endsWith('.png')));
   const parts = [];
   let offset = 0;
-  for (const block of text.matchAll(CHART)) {
-    parts.push(prose(text.slice(offset, block.index), trusted, images));
-    // One unusable chart must not withhold the rest of a finished report.
-    parts.push(safeChart(block[2]) ? '```vega-lite\n' + block[2] + '\n```' : chartNotice);
-    offset = block.index + block[0].length;
+  let fence;
+  for (const match of text.matchAll(FENCE)) {
+    const [, delimiter, info] = match;
+    const end = match.index + match[0].length;
+    if (!fence) {
+      fence = { delimiter, chart: /^(?:vega-lite|vegalite)$/u.test(info.trim()), start: match.index, body: end };
+      continue;
+    }
+    if (!delimiter.startsWith(fence.delimiter) || info.trim()) continue;
+    if (fence.chart) {
+      parts.push(prose(text.slice(offset, fence.start), trusted, images));
+      const source = text.slice(fence.body, match.index).trim();
+      parts.push(safeChart(source) ? '```vega-lite\n' + source + '\n```' : chartNotice);
+      offset = end;
+    }
+    fence = undefined;
   }
-  parts.push(prose(text.slice(offset), trusted, images));
+  if (fence?.chart) {
+    // An unclosed chart owns the remaining text, so never publish its raw body.
+    parts.push(prose(text.slice(offset, fence.start), trusted, images), chartNotice);
+  } else {
+    parts.push(prose(text.slice(offset), trusted, images));
+  }
   const markdown = truncateReply(prepareMessageCharts(parts.join('').trim()));
   if (!markdown) throw new Error('protected_program_invalid_output');
   return markdown;

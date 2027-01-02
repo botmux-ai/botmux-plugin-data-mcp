@@ -331,6 +331,12 @@ test('report text arrives exactly, and only links written in the program stay cl
     '"mark":"image","layer":[{"data":{"url":"\\u0068ttps://example.invalid/x"}}]'), '```vega-lite\n{"skipped":[]}\n```', '```vega-lite\n{\n```']) {
     assert.equal(prepareProgramMarkdown(`前文 42\n\n${bad}\n\n后文`, []), '前文 42\n\n图表未能生成，请以文字和表格为准。\n\n后文');
   }
+  assert.equal(prepareProgramMarkdown('前文 42\n\n```vega-lite\n{', []), '前文 42\n\n图表未能生成，请以文字和表格为准。');
+  const valid = chart([{ a: 7 }]);
+  const mixed = prepareProgramMarkdown(`前文\n\n~~~vega-lite\n{}\n~~~~\n\n${valid}\n\n后文`, []);
+  assert.equal(mixed, `前文\n\n图表未能生成，请以文字和表格为准。\n\n${valid}\n\n后文`);
+  const example = '````text\n```vega-lite\n{\n```\n````';
+  assert.equal(prepareProgramMarkdown(example, []), example);
   const fixed = 'https://www.example.invalid/board';
   assert.deepEqual(programSourceUrls([`print("[x](${fixed})")`]), [fixed]);
   const ws = workspace(t);
