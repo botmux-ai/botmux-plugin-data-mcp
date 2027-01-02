@@ -297,6 +297,18 @@ queries, reports that combine Feishu inputs with queried data, or repeatable
 reports with fixed rules. Keep the existing query and delivery flow for a
 single query whose result the user wants to see directly.
 
+Build these analysis checks into the program when they apply:
+
+- For two periods with dates, compare the total days, working days, and
+  weekend days first. If the mix differs, report each period's working-day
+  and weekend daily averages, and use those averages to assess the change.
+- If a rate difference disappears at the default display precision, show
+  more decimal places. Assess the size using the relative change in the
+  unrounded rates. Describe a small relative change as broadly flat and a
+  material change with its direction and magnitude.
+- If there are too few periods or samples, say that the evidence is
+  insufficient to determine a trend.
+
 1. Confirm the business rules, query scope, and handling of empty, incomplete,
    or unexpected results before submission. The outer agent receives only
    `submitted`, so write those decisions and checks into the Python program.
@@ -326,11 +338,19 @@ Call `run_program_for_user` with `{"entry":".staged/report.py","staged_files":["
 `query` validates and runs each read under the current caller's trusted
 identity. It rejects incomplete results by default. When you explicitly allow
 truncation, handle and disclose the incomplete data in the program itself.
+Import `dm_analysis as dm` directly when useful. For a chart in the reply, use
+`dm.chart(rows, x, y, kind='bar', format='vega-lite')` and pass its result to
+`dm.render_reply(chart_spec=chart)`. That call already prints the chart, so do
+not print its return value again. Put metrics requested in one bar chart into
+one `dm.chart` call. The reply stacks them instead of placing them side by
+side, so say that and list the values in a table. Do not split the chart or
+join metric names to dimension names.
 Write the reply to stdout and, for attachments, declare `output_files` and
 save them under `BOTMUX_PROGRAM_OUTPUT_DIR`. The host delivers in the original
-topic. The sandbox cannot access the network or run executables other than
-Python. Declared `lark-cli` reads are offline replays. Feishu writes are
-unsupported in this tool.
+topic. When a successful run omits a declared file, the host keeps the reply
+and lists the missing file at the end. The sandbox cannot access the network
+or run executables other than Python. Declared `lark-cli` reads are offline
+replays. Feishu writes are unsupported in this tool.
 
 ## Result artifacts
 

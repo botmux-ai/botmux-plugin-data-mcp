@@ -38,7 +38,7 @@ export function prepareHostResultDelivery(caller, delivery, pluginHome) {
     mkdirSync(outbound, { recursive: true, mode: 0o700 });
     if (!lstatSync(outbound).isDirectory()) throw new DirectReplyError('direct_reply_attachment_failed');
   }
-  const prepared = prepareCardText(typeof delivery.markdown === 'string' ? delivery.markdown.trim() : '');
+  const prepared = prepareCardText(typeof delivery.markdown === 'string' ? delivery.markdown.trim() : '', delivery.markdownSuffix);
   return {
     content: [{ type: 'text', text: JSON.stringify({ status: 'submitted', deliveryId: delivery.deliveryId }) }],
     _meta: { botmuxHostDelivery: {

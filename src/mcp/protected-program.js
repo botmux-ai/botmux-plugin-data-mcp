@@ -1,13 +1,14 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const HELPER = fileURLToPath(new URL('./protected-program.py', import.meta.url));
 const OUTPUT_CHECK = fileURLToPath(new URL('./protected-program-output.py', import.meta.url));
 const QUERY_SITE = fileURLToPath(new URL('./protected-program-site', import.meta.url));
+const ANALYSIS_HELPER = fileURLToPath(new URL('../result-agent/python/dm_analysis.py', import.meta.url));
 const execFileAsync = promisify(execFile);
 const SANDBOX = '/usr/bin/sandbox-exec';
 const ENV = { PATH: '/usr/bin:/bin', LANG: 'C' };
@@ -103,13 +104,14 @@ function snapshot(binary, source, destination, files, deadline, signal, kind, ma
   }
 }
 
-function sandboxProfile(runtime, { work, output, input, control, helper: helperPath = HELPER }, queries) {
+function sandboxProfile(runtime, { work, output, input, control, analysisHelper, helper: helperPath = HELPER }, queries) {
   const quote = JSON.stringify;
   const system = ['/System/Library', '/usr/lib', '/usr/share/locale', '/private/var/db/dyld'];
   const timezones = ['/usr/share/zoneinfo', '/usr/share/zoneinfo.default', '/private/var/db/timezone'];
   const reads = [...new Set([...system, ...runtime.roots, input])];
   const helper = realpathSync(helperPath);
   const ancestors = [...reads, ...timezones, runtime.executable, work, output, helper];
+  if (analysisHelper) ancestors.push(analysisHelper);
   return [
     '(version 1)',
     '(deny default)',
@@ -136,6 +138,11 @@ function sandboxProfile(runtime, { work, output, input, control, helper: helperP
     '(allow file-read-metadata (literal "/etc") (literal "/var"))',
     `(allow file-read* (literal ${quote(control)}))`,
     ...(queries ? [`(allow file-read* (subpath ${quote(realpathSync(QUERY_SITE))}))`] : []),
+    ...(analysisHelper ? [
+      // Python's module finder lists the directory. Open only the packaged helper.
+      `(allow file-read-data (literal ${quote(dirname(analysisHelper))}))`,
+      `(allow file-read* (literal ${quote(analysisHelper)}))`,
+    ] : []),
     ...reads.map(path => `(allow file-read* file-map-executable (subpath ${quote(path)}))`),
     ...timezones.map(path => `(allow file-read* (subpath ${quote(path)}))`),
     ...[work, output].map(path => `(allow file-read* file-write* (subpath ${quote(path)}))`),
@@ -264,10 +271,11 @@ export async function runProtectedProgram({
   validatePaths({ files, entry, args, outputNames, staged });
   const deadline = Math.min(Date.now() + durationMs, deadlineMs);
   const runtime = trustedPython(python, deadline, signal);
+  const analysisHelper = queryChannel ? realpathSync(ANALYSIS_HELPER) : undefined;
   const root = mkdtempSync(join(realpathSync(scratchRoot), 'protected-program-'));
   const paths = {
     input: join(root, 'input'), work: join(root, 'work'),
-    output: join(root, 'output'), control: join(root, 'control.json'),
+    output: join(root, 'output'), control: join(root, 'control.json'), analysisHelper,
   };
   try {
     for (const path of [paths.input, paths.work, paths.output]) mkdirSync(path, { mode: 0o700 });
@@ -291,6 +299,7 @@ export async function runProtectedProgram({
     }
     writeFileSync(paths.control, JSON.stringify({
       entry: join(paths.input, entry), input: paths.input, args, packages: runtime.packages,
+      analysisDir: analysisHelper && dirname(analysisHelper),
       cpuSeconds, maxFileBytes: MAX_FILE_BYTES, replay,
     }), { flag: 'wx', mode: 0o400 });
     if (onSnapshot) onSnapshot(programFiles, paths.input);

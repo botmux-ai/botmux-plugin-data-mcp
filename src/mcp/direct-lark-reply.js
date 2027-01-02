@@ -136,23 +136,29 @@ export function assertOutboundFile(path, pluginHome) {
   }
 }
 
-export function prepareCardText(text) {
-  text = prepareMessageCharts(text);
-  if (Buffer.byteLength(text) <= MAX_DIRECT_REPLY_TEXT_BYTES) {
-    return { text, bytes: Buffer.byteLength(text), truncated: false };
+export function prepareCardText(text, suffix = '') {
+  const maxBodyBytes = MAX_DIRECT_REPLY_TEXT_BYTES - (suffix ? Buffer.byteLength(`\n\n${suffix}`) : 0);
+  if (maxBodyBytes < 128) throw fixedError('direct_reply_text_too_large');
+  const finish = (body, truncated) => {
+    const text = [body, suffix].filter(Boolean).join('\n\n');
+    return { text, bytes: Buffer.byteLength(text), truncated };
+  };
+  text = prepareMessageCharts(text, undefined, maxBodyBytes);
+  if (Buffer.byteLength(text) <= maxBodyBytes) {
+    return finish(text, false);
   }
   const charts = [...text.matchAll(/```(?:vega-lite|vegalite)[ \t]*\r?\n[\s\S]*?\n```/gu)].map(match => match[0]);
   const chartText = `\n\n${charts.join('\n\n')}`;
   const chartBytes = Buffer.byteLength(chartText);
   // Never cut a JSON fence in half: a malformed fence loses the native chart.
-  if (chartBytes > MAX_DIRECT_REPLY_TEXT_BYTES - 128) throw fixedError('direct_reply_text_too_large');
+  if (chartBytes > maxBodyBytes - 128) throw fixedError('direct_reply_text_too_large');
   const footerIndex = Math.max(text.lastIndexOf('\n## 数据口径\n'), text.lastIndexOf('\n---\n\n**数据口径**：'));
   const footer = footerIndex < 0 ? '' : text.slice(footerIndex);
   const footerBytes = Buffer.byteLength(footer);
-  if (chartBytes + footerBytes > MAX_DIRECT_REPLY_TEXT_BYTES - 128) throw fixedError('direct_reply_text_too_large');
+  if (chartBytes + footerBytes > maxBodyBytes - 128) throw fixedError('direct_reply_text_too_large');
   const body = footerIndex < 0 ? text : text.slice(0, footerIndex);
   const protectedBlock = /(```(?:vega-lite|vegalite)[ \t]*\r?\n[\s\S]*?\n```)/gu;
-  const budget = MAX_DIRECT_REPLY_TEXT_BYTES - chartBytes - footerBytes - Buffer.byteLength('\n\n[正文较长，部分段落未展示]');
+  const budget = maxBodyBytes - chartBytes - footerBytes - Buffer.byteLength('\n\n[正文较长，部分段落未展示]');
   let remaining = budget; let omitted = false;
   const parts = body.split(protectedBlock).map(part => {
     if (/^```(?:vega-lite|vegalite)/u.test(part)) return part;
@@ -163,7 +169,7 @@ export function prepareCardText(text) {
     }).join('\n\n');
   }).filter(Boolean);
   const prepared = parts.join('\n\n') + (omitted ? '\n\n[正文较长，部分段落未展示]' : '') + footer;
-  return { text: prepared, bytes: Buffer.byteLength(prepared), truncated: omitted };
+  return finish(prepared, omitted);
 }
 
 function successfulSend(result) {

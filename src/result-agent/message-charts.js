@@ -19,7 +19,7 @@ function compactJson(source) {
   return result;
 }
 
-export function prepareMessageCharts(text, audit) {
+export function prepareMessageCharts(text, audit, maxTextBytes = MESSAGE_TEXT_BYTES) {
   const parts = [], charts = [];
   const lines = text.match(/[^\n]*\n|[^\n]+$/gu) || [];
   let fence;
@@ -57,7 +57,7 @@ export function prepareMessageCharts(text, audit) {
   // If prose alone exceeds the cap, retain the existing paragraph-budget
   // behavior rather than dropping an otherwise small chart to no benefit.
   const proseBytes = bytes - charts.reduce((sum, chart) => sum + chart.bytes, 0);
-  const budget = proseBytes > MESSAGE_TEXT_BYTES ? proseBytes + MESSAGE_TEXT_BYTES - 128 : MESSAGE_TEXT_BYTES;
+  const budget = proseBytes > maxTextBytes ? proseBytes + maxTextBytes - 128 : maxTextBytes;
   for (const chart of charts.sort((a, b) => b.bytes - a.bytes)) {
     if (bytes <= budget) break;
     const replacement = notice + (parts[chart.index].endsWith('\n') ? '\n' : '');

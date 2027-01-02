@@ -224,7 +224,7 @@ function noteScheduleChange(context, store, files) {
   return JSON.parse(helper(context, ['record', join(store, 'task-' + taskKey), digest]));
 }
 
-function deliver(context, markdown, artifacts, failed) {
+function deliver(context, markdown, artifacts, failed, markdownSuffix) {
   const files = [];
   try {
     if (artifacts.length) {
@@ -238,7 +238,7 @@ function deliver(context, markdown, artifacts, failed) {
       }
     }
     return prepareHostResultDelivery(context.caller, {
-      deliveryId: `data-result${failed ? '-error' : ''}-${randomUUID()}`, markdown, files,
+      deliveryId: `data-result${failed ? '-error' : ''}-${randomUUID()}`, markdown, files, markdownSuffix,
     }, context.pluginHome);
   } catch (error) {
     for (const { path } of files) try { unlinkSync(path); } catch {}
@@ -313,9 +313,12 @@ export async function deliverProtectedProgram({ context, args, runtimeConfig, si
       return deliver(context, withNotice(reason + failureDetail(metadata, sourceLines)), [], true);
     }
     const stdout = result.stdout.trim();
-    const markdown = stdout ? prepareProgramMarkdown(stdout, result.artifacts.map(file => file.name), sourceUrls)
+    const generated = result.artifacts.map(file => file.name);
+    const missing = input.outputNames.filter(name => !generated.includes(name));
+    const markdown = stdout ? prepareProgramMarkdown(stdout, generated, sourceUrls)
       : result.artifacts.length ? '' : noContent;
-    return deliver(context, withNotice(markdown), result.artifacts, false);
+    const missingNotice = missing.length ? `附件未生成：${missing.join('、')}` : undefined;
+    return deliver(context, withNotice(markdown), result.artifacts, false, missingNotice);
   } catch (error) {
     if (signal?.aborted) return undefined;
     const stage = ({ protected_program_invalid_replay: 'replay', protected_program_invalid_output: 'output',
