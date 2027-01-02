@@ -340,6 +340,67 @@ test('report text arrives exactly, and only links written in the program stay cl
   assert.match(prepareProgramMarkdown('<font color="red" href="https://example.invalid/dynamic">说明</font>', []), /^‹font/u);
 });
 
+test('a protected program can import the packaged analysis helper and send a chart', mac, async t => {
+  const ws = workspace(t);
+  ws.script(`import subprocess
+import sys
+from pathlib import Path
+import dm_analysis as dm
+
+subprocess.check_call([sys.executable, '-c', 'import dm_analysis'])
+module = Path(dm.__file__)
+for change in (lambda: module.open('a'), lambda: module.with_name('sitecustomize.py').read_text()):
+    try:
+        change()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('unexpected packaged module access')
+rows = [{'day': 'day-a', 'first': 6 * 7, 'second': 3 * 7}]
+chart = dm.chart(rows, 'day', ['first', 'second'], kind='bar', format='vega-lite')
+dm.render_reply(title='合成报表', chart_spec=chart)
+`);
+  const result = delivery(await mcp(t, ws).submit());
+  assert.match(result.markdown, /^# 合成报表/u);
+  const chart = JSON.parse(result.markdown.match(/```vega-lite\n([^]*?)\n```/u)[1]);
+  assert.equal(chart.mark, 'bar');
+  assert.deepEqual(chart.data.values, [
+    { dimension: 'day-a', metric: 'first', value: 42 },
+    { dimension: 'day-a', metric: 'second', value: 21 },
+  ]);
+});
+
+test('missing declared attachments keep the successful reply and generated files', mac, async t => {
+  const ws = workspace(t);
+  const api = mcp(t, ws);
+  ws.script(`import os
+from pathlib import Path
+print('合成检查未通过，已保留检查说明。')
+print()
+print('合成分析。' * 5000)
+Path(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR'], 'present.csv').write_text('sample,value\\nsynthetic,42\\n')
+`);
+  const result = delivery(await api.submit({ output_files: ['missing.xlsx', 'present.csv', 'missing.pdf'] }));
+  assert.match(result.markdown, /^合成检查未通过，已保留检查说明。/u);
+  assert.match(result.markdown, /附件未生成：missing\.xlsx、missing\.pdf$/u);
+  assert.deepEqual(result.files.map(file => file.name), ['present.csv']);
+  assert.equal(readFileSync(result.files[0].path, 'utf8'), 'sample,value\nsynthetic,42\n');
+
+  ws.script(`import os
+from pathlib import Path
+Path(os.environ['BOTMUX_PROGRAM_OUTPUT_DIR']).rmdir()
+print('合成检查未生成附件。')
+`);
+  const textOnly = delivery(await api.submit({ output_files: ['missing.xlsx'] }));
+  assert.equal(textOnly.markdown, '合成检查未生成附件。\n\n附件未生成：missing.xlsx');
+  assert.equal(textOnly.files, undefined);
+
+  ws.script(`print(${JSON.stringify(fixtureMarker)})\nraise RuntimeError(${JSON.stringify(fixtureMarker)})\n`);
+  const failure = delivery(await api.submit({ output_files: ['missing.xlsx'] }));
+  assert.match(failure.markdown, /^程序运行失败/u);
+  assert.doesNotMatch(failure.markdown, /附件未生成|SYNTHETIC_REPORT_VALUE/u);
+});
+
 test('common read commands and python replay the staged response, while writes are rejected', mac, async t => {
   const ws = workspace(t);
   const api = mcp(t, ws);

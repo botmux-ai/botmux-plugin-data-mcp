@@ -99,7 +99,13 @@ def snapshot():
     base = Path(request["source"])
     if not base.is_absolute() or base.anchor != "/" or ".." in base.parts:
         raise ValueError("root")
-    fd = open_directory(base.parts[1:])
+    try:
+        fd = open_directory(base.parts[1:])
+    except FileNotFoundError:
+        if not request["optional"]:
+            raise
+        print('[]')
+        return
     destination = Path(request["destination"])
     remaining = request["maxBytes"]
     try:
@@ -135,15 +141,18 @@ def run():
     os.umask(0o077)
     entry = Path(config["entry"])
     sys.path[:0] = [str(entry.parent), config["input"]]
-    sys.path.extend(config["packages"])
+    module_paths = config["packages"]
+    if analysis_dir := config.get("analysisDir"):
+        module_paths = [analysis_dir, *module_paths]
+    sys.path.extend(module_paths)
     # Child interpreters start from the base installation, so hand them the
     # same packages explicitly.
-    os.environ["PYTHONPATH"] = os.pathsep.join(config["packages"])
+    os.environ["PYTHONPATH"] = os.pathsep.join(module_paths)
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ["PYTHONNOUSERSITE"] = "1"
     if "BOTMUX_PROGRAM_QUERY_FD" in os.environ:
         site = str(Path(__file__).with_name("protected-program-site"))
-        os.environ["PYTHONPATH"] = os.pathsep.join([site, *config["packages"]])
+        os.environ["PYTHONPATH"] = os.pathsep.join([site, *module_paths])
         sys.path.insert(0, site)
         if replay := config.get("replay"):
             os.environ["BOTMUX_PROGRAM_REPLAY_CONFIG"] = sys.argv[2]
