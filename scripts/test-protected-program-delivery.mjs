@@ -333,7 +333,7 @@ test('report text arrives exactly, and only links written in the program stay cl
   }
   assert.equal(prepareProgramMarkdown('前文 42\n\n```vega-lite\n{', []), '前文 42\n\n图表未能生成，请以文字和表格为准。');
   const valid = chart([{ a: 7 }]);
-  const mixed = prepareProgramMarkdown(`前文\n\n~~~vega-lite\n{}\n~~~~\n\n${valid}\n\n后文`, []);
+  const mixed = prepareProgramMarkdown(`前文\n\n~~~VEGA-LITE overview\n{}\n~~~~\n\n${valid}\n\n后文`, []);
   assert.equal(mixed, `前文\n\n图表未能生成，请以文字和表格为准。\n\n${valid}\n\n后文`);
   const example = '````text\n```vega-lite\n{\n```\n````';
   assert.equal(prepareProgramMarkdown(example, []), example);

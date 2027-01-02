@@ -66,7 +66,9 @@ export function prepareProgramMarkdown(text, filenames, trustedUrls = []) {
     const [, delimiter, info] = match;
     const end = match.index + match[0].length;
     if (!fence) {
-      fence = { delimiter, chart: /^(?:vega-lite|vegalite)$/u.test(info.trim()), start: match.index, body: end };
+      if (delimiter[0] === '`' && info.includes('`')) continue;
+      const language = info.trim().split(/\s+/, 1)[0].toLowerCase();
+      fence = { delimiter, chart: language === 'vega-lite' || language === 'vegalite', start: match.index, body: end };
       continue;
     }
     if (!delimiter.startsWith(fence.delimiter) || info.trim()) continue;
