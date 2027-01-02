@@ -9,6 +9,8 @@ const PRESENTATION_TAG = /^<(?:\/?(?:br|b|i|u|s)|\/(?:font|text_tag)|(?:font|tex
 const EXPLICIT_URL = /[hｈ][tｔ][tｔ][pｐ][sｓ]?[：:][／/][／/][^\s<>\x22\x60\\\])}]+|(?<![\p{L}\p{N}._@])www\.|(?<![:/])\/\/(?=[a-z0-9])|\b(?:ftp|ftps|lark|feishu|mailto|tel|sms|data|javascript|file):(?=\/|[^\s])/giu;
 const SOURCE_URL = /https:\/\/[^\s<>\x22'`\\()[\]{}]+/gu;
 
+const chartNotice = '图表未能生成，请以文字和表格为准。';
+
 export const programFilename = name => typeof name === 'string'
   && Buffer.byteLength(name) <= 180 && /^[\p{L}\p{N}][\p{L}\p{N} _-]*\.(?:xlsx|csv|png|pdf)$/u.test(name)
   && name === name.normalize('NFKC');
@@ -49,6 +51,13 @@ function inertChart(value, key) {
   return Object.entries(value).every(([name, child]) => !['url', 'href'].includes(name) && inertChart(child, name));
 }
 
+function safeChart(source) {
+  let spec;
+  try { spec = JSON.parse(source); } catch { return false; }
+  return !!spec && typeof spec === 'object' && !Array.isArray(spec) && Array.isArray(spec.data?.values)
+    && Object.keys(spec.data).every(key => key === 'values') && inertChart(spec);
+}
+
 export function prepareProgramMarkdown(text, filenames, trustedUrls = []) {
   const trusted = new Set(trustedUrls);
   const images = new Set(filenames.filter(name => name.endsWith('.png')));
@@ -56,11 +65,8 @@ export function prepareProgramMarkdown(text, filenames, trustedUrls = []) {
   let offset = 0;
   for (const block of text.matchAll(CHART)) {
     parts.push(prose(text.slice(offset, block.index), trusted, images));
-    let spec;
-    try { spec = JSON.parse(block[2]); } catch { throw new Error('protected_program_invalid_output'); }
-    if (!spec || typeof spec !== 'object' || Array.isArray(spec) || !Array.isArray(spec.data?.values)
-      || Object.keys(spec.data).some(key => key !== 'values') || !inertChart(spec)) throw new Error('protected_program_invalid_output');
-    parts.push('```vega-lite\n' + block[2] + '\n```');
+    // One unusable chart must not withhold the rest of a finished report.
+    parts.push(safeChart(block[2]) ? '```vega-lite\n' + block[2] + '\n```' : chartNotice);
     offset = block.index + block[0].length;
   }
   parts.push(prose(text.slice(offset), trusted, images));
